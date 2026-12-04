@@ -119,6 +119,40 @@ export const SHEET_VERSIONS = [1, 2, 3, 4, 5] as const;
 export const FIRST_VERSION = SHEET_VERSIONS[0];
 export const MAX_SHEET_VERSIONS = SHEET_VERSIONS[SHEET_VERSIONS.length - 1];
 
+/**
+ * The versions that exist anywhere: the ones backtest sessions were created
+ * with, plus any that already hold trades (so nothing logged is ever hidden).
+ * Empty until the first session — and then every version picker disappears.
+ */
+export function availableVersions(
+  trades: Pick<Trade, "version">[],
+  sessions: { version: number }[],
+): number[] {
+  const all = new Set<number>();
+  for (const session of sessions) all.add(session.version);
+  for (const trade of trades) all.add(trade.version);
+  return [...all].filter((v) => SHEET_VERSIONS.includes(v as (typeof SHEET_VERSIONS)[number])).sort((a, b) => a - b);
+}
+
+/**
+ * The sheet of the most recently logged trade — where Home and Analytics open,
+ * so a trade just submitted from the chart is on screen when you get there.
+ */
+export function latestSheet(
+  trades: Pick<Trade, "tradeDate" | "version" | "createdAt">[],
+): { month: number; year: number; version: number } | null {
+  let latest: (typeof trades)[number] | null = null;
+  for (const trade of trades) {
+    if (latest === null || trade.createdAt > latest.createdAt) latest = trade;
+  }
+  if (latest === null) return null;
+  return {
+    month: Number(latest.tradeDate.slice(5, 7)),
+    year: Number(latest.tradeDate.slice(0, 4)),
+    version: latest.version,
+  };
+}
+
 export function versionLabel(version: number): string {
   return `v${version}`;
 }
@@ -251,6 +285,38 @@ export type RiskPercent = (typeof RISK_PERCENTS)[number];
 
 export const DEFAULT_RISK_PERCENT: RiskPercent = 1;
 
+/**
+ * The account a set of trades was taken on: the size most of them carry,
+ * from the backtest session each was submitted from.
+ *
+ * Falls back through `wider` (e.g. every trade on the run, then every trade
+ * at all) for a sheet typed in by hand, and finally to the smallest account.
+ */
+export function accountOf(
+  trades: Pick<Trade, "accountSize">[],
+  ...wider: Pick<Trade, "accountSize">[][]
+): number {
+  for (const group of [trades, ...wider]) {
+    const counts = new Map<number, number>();
+    for (const trade of group) {
+      if (trade.accountSize !== null) {
+        counts.set(trade.accountSize, (counts.get(trade.accountSize) ?? 0) + 1);
+      }
+    }
+    let best: number | null = null;
+    for (const [size, count] of counts) {
+      if (best === null || count > (counts.get(best) ?? 0)) best = size;
+    }
+    if (best !== null) return best;
+  }
+  return ACCOUNT_SIZES[0];
+}
+
+/** `25000` → `$25K`, the short form an account size is labelled with. */
+export function formatAccountSize(amount: number): string {
+  return amount >= 1000 && amount % 1000 === 0 ? `$${amount / 1000}K` : formatMoney(amount);
+}
+
 /** `0.5` → `0.5%`, the way the risk is labelled everywhere it appears. */
 export function formatRiskPercent(percent: number): string {
   return `${percent}%`;
@@ -279,17 +345,21 @@ export type Pnl = {
  * even moves nothing.
  */
 export function computePnl(
-  trades: Pick<Trade, "result" | "ratio">[],
+  trades: (Pick<Trade, "result" | "ratio"> & Partial<Pick<Trade, "pnl" | "riskPercent">>)[],
   accountSize: number,
   riskPercent: number = DEFAULT_RISK_PERCENT,
 ): Pnl {
   const riskPerTrade = accountSize * (riskPercent / 100);
 
   const net = trades.reduce((total, trade) => {
+    // A trade that recorded its money counts exactly that. Only an old row
+    // without one is estimated, at the risk it was taken at if it has one.
+    if (trade.pnl !== undefined && trade.pnl !== null) return total + trade.pnl;
+    const risk = trade.riskPercent ? accountSize * (trade.riskPercent / 100) : riskPerTrade;
     if (trade.result === "WIN") {
-      return total + riskPerTrade * rewardLegOf(trade.ratio);
+      return total + risk * rewardLegOf(trade.ratio);
     }
-    if (trade.result === "LOSE") return total - riskPerTrade;
+    if (trade.result === "LOSE") return total - risk;
     return total;
   }, 0);
 
@@ -470,8 +540,8 @@ export function tradingDaysByWeekday(trades: Trade[]): WeekdayDays[] {
    Setups
    --------------------------------------------------------------------------- */
 
-/** The setups Analytics scores — the two that describe the Asia session. */
-export const SCORED_SETUPS = ["Asia Range", "Asia Trend"] as const satisfies readonly Setup[];
+/** The setups Analytics scores — the two session opens trades are taken at. */
+export const SCORED_SETUPS = ["London Open", "NY Open"] as const satisfies readonly Setup[];
 
 export type SetupScore = {
   setup: Setup;

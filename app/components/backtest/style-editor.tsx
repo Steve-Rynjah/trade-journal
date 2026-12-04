@@ -2,8 +2,15 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { FONT_SIZES, TOOL_LABEL, styleOf, type Drawing } from "@/lib/backtest/drawings";
+import {
+  FONT_SIZES,
+  TOOL_LABEL,
+  styleOf,
+  type Drawing,
+  type LineDash,
+} from "@/lib/backtest/drawings";
 import { ColourButton, ColourPicker } from "./colour-picker";
+import { FibSettings } from "./fib-settings";
 import { Grip, useDraggable } from "./use-draggable";
 
 /**
@@ -55,12 +62,15 @@ export function StyleEditor({
   const isRectangle = drawing.kind === "rectangle";
   const isLine = drawing.kind === "trendline";
   const isText = drawing.kind === "text";
+  const isProfile = drawing.kind === "volume-profile";
+  const isFib = drawing.kind === "fib-retracement";
+  const isPath = drawing.kind === "path";
 
   return (
     <div
       ref={ref}
       style={dragStyle}
-      className="absolute left-1/2 top-6 z-50 w-[21rem] -translate-x-1/2 rounded-xl border border-gray-200 bg-white p-4 shadow-2xl dark:border-gray-700 dark:bg-[#1e222d]"
+      className={`absolute left-1/2 top-6 z-50 ${isFib ? "w-[27rem]" : "w-[21rem]"} -translate-x-1/2 rounded-xl border border-gray-200 bg-white p-4 shadow-2xl dark:border-gray-700 dark:bg-[#1e222d]`}
     >
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-1.5">
@@ -86,7 +96,9 @@ export function StyleEditor({
       <div className="mt-3 space-y-3">
         {/* A label has no line to weight, so the usual colour-and-width row is
             replaced by how the type is set. */}
-        {isText ? (
+        {isFib ? (
+          <FibSettings drawing={drawing} set={set} />
+        ) : isText ? (
           <>
             <div className="flex items-center gap-2">
               <Swatch
@@ -139,7 +151,7 @@ export function StyleEditor({
             />
           </>
         ) : (
-          <Row label={isPosition ? "Entry line" : "Line"}>
+          <Row label={isPosition ? "Entry line" : isProfile ? "POC" : "Line"}>
             <Swatch
               id="line"
               open={open}
@@ -150,6 +162,35 @@ export function StyleEditor({
             <Width value={style.lineWidth} onChange={(lineWidth) => set({ lineWidth })} />
           </Row>
         )}
+
+        {isPath ? (
+          <>
+            <Row label="Style">
+              <select
+                value={style.lineStyle}
+                onChange={(event) => set({ lineStyle: event.target.value as LineDash })}
+                aria-label="Line style"
+                className="rounded-md border border-gray-200 bg-white px-2 py-1 text-theme-xs text-gray-800 dark:border-gray-800 dark:bg-white/5 dark:text-gray-200"
+              >
+                <option value="solid">────</option>
+                <option value="dashed">- - - -</option>
+                <option value="dotted">· · · · ·</option>
+              </select>
+            </Row>
+            <Row label="Arrows">
+              <Toggle
+                checked={style.startArrow}
+                onChange={(startArrow) => set({ startArrow })}
+                label="Start"
+              />
+              <Toggle
+                checked={style.endArrow}
+                onChange={(endArrow) => set({ endArrow })}
+                label="End"
+              />
+            </Row>
+          </>
+        ) : null}
 
         {isLine ? (
           <Row label="Text">
@@ -195,6 +236,89 @@ export function StyleEditor({
                 label="Extend right"
               />
             </Row>
+          </>
+        ) : null}
+
+        {isProfile ? (
+          <>
+            <Row label="Up volume">
+              <Swatch
+                id="up"
+                open={open}
+                setOpen={setOpen}
+                value={style.upColor}
+                onChange={(upColor) => set({ upColor })}
+              />
+            </Row>
+            <Row label="Down volume">
+              <Swatch
+                id="down"
+                open={open}
+                setOpen={setOpen}
+                value={style.downColor}
+                onChange={(downColor) => set({ downColor })}
+              />
+            </Row>
+            <Row label="Background">
+              <Swatch
+                id="fill"
+                open={open}
+                setOpen={setOpen}
+                value={style.fill}
+                opacity={style.fillOpacity}
+                onChange={(fill) => set({ fill })}
+                onOpacity={(fillOpacity) => set({ fillOpacity })}
+              />
+              <Toggle
+                checked={style.showFill}
+                onChange={(showFill) => set({ showFill })}
+                label="Fill"
+              />
+            </Row>
+            <Row label="POC">
+              <Toggle
+                checked={style.extend}
+                onChange={(extend) => set({ extend })}
+                label="Extend right"
+              />
+              <Toggle
+                checked={style.showPocLabel}
+                onChange={(showPocLabel) => set({ showPocLabel })}
+                label="Label"
+              />
+            </Row>
+
+            <div className="border-t border-gray-100 pt-3 dark:border-gray-800">
+              <p className="mb-2 text-theme-xs font-medium uppercase tracking-wide text-gray-400">
+                Inputs
+              </p>
+              <Row label="Row size">
+                <Num
+                  value={style.rows}
+                  step={1}
+                  decimals={0}
+                  onChange={(rows) => set({ rows: Math.min(100, Math.max(5, Math.round(rows))) })}
+                />
+              </Row>
+              <Row label="Value area %">
+                <Num
+                  value={style.valueArea}
+                  step={1}
+                  decimals={0}
+                  onChange={(valueArea) => set({ valueArea: Math.min(100, Math.max(0, valueArea)) })}
+                />
+              </Row>
+              <Row label="Width %">
+                <Num
+                  value={style.profileWidth}
+                  step={5}
+                  decimals={0}
+                  onChange={(profileWidth) =>
+                    set({ profileWidth: Math.min(100, Math.max(5, profileWidth)) })
+                  }
+                />
+              </Row>
+            </div>
           </>
         ) : null}
 

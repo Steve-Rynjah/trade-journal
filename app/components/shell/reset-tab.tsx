@@ -6,7 +6,8 @@ import { useRouter } from "next/navigation";
 
 import { resetVersion, type ResetResult } from "@/app/reset-actions";
 import { SelectMenu, type MenuOption } from "@/app/components/select-menu";
-import { SHEET_VERSIONS, versionLabel } from "@/lib/stats";
+import { FIRST_VERSION, availableVersions, versionLabel } from "@/lib/stats";
+import type { BacktestSession } from "@/lib/backtest/sessions";
 import type { Trade } from "@/lib/types";
 
 /**
@@ -17,7 +18,16 @@ import type { Trade } from "@/lib/types";
  * never navigates: it asks which version's trades to throw away, in the middle
  * of the screen, and only then deletes them. Backtest data is never touched.
  */
-export function ResetTab({ trades, onOpen }: { trades: Trade[]; onOpen?: () => void }) {
+export function ResetTab({
+  trades,
+  sessions,
+  onOpen,
+}: {
+  trades: Trade[];
+  /** The versions on offer come from these, as everywhere else. */
+  sessions: BacktestSession[];
+  onOpen?: () => void;
+}) {
   const [asking, setAsking] = useState(false);
 
   return (
@@ -52,12 +62,22 @@ export function ResetTab({ trades, onOpen }: { trades: Trade[]; onOpen?: () => v
         Reset
       </button>
 
-      {asking ? <ResetDialog trades={trades} onClose={() => setAsking(false)} /> : null}
+      {asking ? (
+        <ResetDialog trades={trades} sessions={sessions} onClose={() => setAsking(false)} />
+      ) : null}
     </>
   );
 }
 
-function ResetDialog({ trades, onClose }: { trades: Trade[]; onClose: () => void }) {
+function ResetDialog({
+  trades,
+  sessions,
+  onClose,
+}: {
+  trades: Trade[];
+  sessions: BacktestSession[];
+  onClose: () => void;
+}) {
   const [pending, startTransition] = useTransition();
   const [result, setResult] = useState<ResetResult | null>(null);
 
@@ -71,14 +91,19 @@ function ResetDialog({ trades, onClose }: { trades: Trade[]; onClose: () => void
     return byVersion;
   });
 
+  // Only versions that exist — the sessions' and any holding trades. Captured
+  // on open, like the counts, so a finished reset still names what it cleared.
+  const [versions] = useState(() => availableVersions(trades, sessions));
+  const nothing = versions.length === 0;
+
   // Opens on the first version that has something in it, so the default
   // choice is never a no-op.
   const [version, setVersion] = useState<number>(
-    () => SHEET_VERSIONS.find((value) => (counts.get(value) ?? 0) > 0) ?? SHEET_VERSIONS[0],
+    () => versions.find((value) => (counts.get(value) ?? 0) > 0) ?? versions[0] ?? FIRST_VERSION,
   );
   const selected = counts.get(version) ?? 0;
 
-  const options: MenuOption<number>[] = SHEET_VERSIONS.map((value) => {
+  const options: MenuOption<number>[] = versions.map((value) => {
     const count = counts.get(value) ?? 0;
     return {
       value,
@@ -165,6 +190,8 @@ function ResetDialog({ trades, onClose }: { trades: Trade[]; onClose: () => void
         <p id="reset-body" className="mt-2 text-theme-sm text-gray-500 dark:text-gray-400">
           {result?.ok ? (
             summarise(result)
+          ) : nothing ? (
+            <>There is no trade data to reset yet. Versions appear here once a backtest session exists.</>
           ) : (
             <>
               Pick a version. Every trade logged on it, in every month, is
@@ -174,7 +201,7 @@ function ResetDialog({ trades, onClose }: { trades: Trade[]; onClose: () => void
           )}
         </p>
 
-        {done ? null : (
+        {done || nothing ? null : (
           <div className="mt-4 flex items-center justify-center gap-3">
             <SelectMenu
               label="Version to delete"
@@ -202,13 +229,13 @@ function ResetDialog({ trades, onClose }: { trades: Trade[]; onClose: () => void
         ) : null}
 
         <div className="mt-6 flex justify-center gap-3">
-          {done ? (
+          {done || nothing ? (
             <button
               type="button"
               onClick={onClose}
               className="inline-flex min-w-[6rem] items-center justify-center rounded-lg bg-brand-500 px-4 py-2.5 text-theme-sm font-medium text-white shadow-theme-xs transition-colors hover:bg-brand-600"
             >
-              Done
+              {nothing ? "Close" : "Done"}
             </button>
           ) : (
             <>

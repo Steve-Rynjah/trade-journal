@@ -14,7 +14,7 @@ import {
   type Drawing,
   type Screen,
 } from "@/lib/backtest/drawings";
-import { handlePoints, textBox, type DrawingLayer } from "./drawing-layer";
+import { fibGeometry, handlePoints, textBox, type DrawingLayer } from "./drawing-layer";
 
 /** Pixels of forgiveness around a line or handle. Tuned to feel like a mouse, not a pixel hunt. */
 const SLOP = 6;
@@ -64,7 +64,7 @@ export function hitTest(
     if (resolved.some((s) => s === null)) continue;
     const screen = resolved as Screen[];
 
-    const handles = handlePoints(drawing, screen);
+    const handles = handlePoints(drawing, screen, layer);
     for (let h = 0; h < handles.length; h++) {
       if (Math.hypot(point.x - handles[h].x, point.y - handles[h].y) <= HANDLE_SLOP) {
         return { drawing, anchor: h };
@@ -75,6 +75,36 @@ export function hitTest(
     // borders of a position: that is how the box is widened from either side.
     const edge = positionEdge(drawing, screen, point);
     if (edge !== null) return { drawing, anchor: edge };
+
+    if (drawing.kind === "volume-profile") {
+      // The box comes from the candles, not the anchors, so only the layer
+      // knows where it is. Like a rectangle: the outline always answers, the
+      // inside only in Arrow mode.
+      const frame = layer.profileFrame(drawing);
+      if (!frame) continue;
+      const a = { x: frame.left, y: frame.top };
+      const b = { x: frame.right, y: frame.bottom };
+      if (nearRectEdge(point, a, b, SLOP) || (!edgesOnly && insideRect(point, a, b))) {
+        return { drawing, anchor: null };
+      }
+      continue;
+    }
+
+    if (drawing.kind === "fib-retracement") {
+      // Any level line or the swing line grabs the whole thing; in Arrow mode
+      // the span between the outermost levels does too.
+      const { left, right, lines } = fibGeometry(drawing, screen, layer, size.width);
+      const style = styleOf(drawing);
+      const inX = point.x >= left - SLOP && point.x <= right + SLOP;
+      const onLevel = inX && lines.some((line) => Math.abs(point.y - line.y) <= SLOP);
+      const onTrend = style.showTrendLine && distanceToSegment(point, screen[0], screen[1]) <= SLOP;
+      const inside =
+        !edgesOnly &&
+        lines.length > 1 &&
+        insideRect(point, { x: left, y: lines[0].y }, { x: right, y: lines[lines.length - 1].y });
+      if (onLevel || onTrend || inside) return { drawing, anchor: null };
+      continue;
+    }
 
     if (overBody(drawing, screen, point, size, edgesOnly)) return { drawing, anchor: null };
   }
@@ -136,6 +166,12 @@ function overBody(
     case "trendline":
       return distanceToSegment(point, screen[0], screen[1]) <= SLOP;
 
+    case "path":
+      for (let i = 0; i < screen.length - 1; i++) {
+        if (distanceToSegment(point, screen[i], screen[i + 1]) <= SLOP) return true;
+      }
+      return false;
+
     case "horizontal-ray":
       // The ray only exists to the right of its origin, so a click to the left
       // of it — however close in y — is a click on empty chart.
@@ -178,5 +214,10 @@ function overBody(
       if (point.x < left - SLOP || point.x > right + SLOP) return false;
       return [entry.y, target.y, stop.y].some((y) => Math.abs(point.y - y) <= SLOP);
     }
+
+    case "volume-profile":
+    case "fib-retracement":
+      // Answered in `hitTest`, which has the layer to measure their boxes with.
+      return false;
   }
 }

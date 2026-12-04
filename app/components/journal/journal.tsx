@@ -22,7 +22,7 @@ import { Pagination } from "../pagination";
 import { PeriodFilter } from "../period-filter";
 import { useTrades, useSheet } from "../shell/app-data";
 import { Card } from "../ui";
-import { TradeSheet, type Draft } from "./trade-sheet";
+import { TradeSheet, appendRiskPnl, type Draft } from "./trade-sheet";
 
 /** A fresh row starts empty — only the hidden 1 : 2 ratio is pre-set. */
 function blankDraft(): Draft {
@@ -35,12 +35,17 @@ function blankDraft(): Draft {
     remarks: "",
     ratio: DEFAULT_RATIO,
     screenshots: [],
+    riskPercent: "",
+    pnl: "",
   };
 }
 
 export function Journal() {
   const trades = useTrades();
-  const { month, year, version, label } = useSheet();
+  const { month, year, version, versions, label } = useSheet();
+  // Before the first backtest session there is no sheet to file a trade on,
+  // so there is nothing to save either.
+  const noSheets = versions.length === 0;
 
   const [draft, setDraft] = useState<Draft>(blankDraft);
   const [error, setError] = useState<string | null>(null);
@@ -75,6 +80,7 @@ export function Journal() {
   const tradeDate = draft.tradeDate || fallbackDate;
 
   function saveDraft() {
+    if (noSheets) return;
     setError(null);
     startTransition(async () => {
       const data = new FormData();
@@ -87,6 +93,7 @@ export function Journal() {
       data.set("ratio", draft.ratio);
       data.set("result", draft.result);
       data.set("remarks", draft.remarks);
+      appendRiskPnl(data, draft);
       for (const setup of draft.setups) data.append("setups", setup);
       for (const file of draft.screenshots) data.append("screenshot", file);
 
@@ -123,6 +130,7 @@ export function Journal() {
     <div className="mx-auto w-full max-w-[100rem]">
       <PeriodFilter
         action={
+          noSheets ? null : (
           <button
             type="button"
             onClick={saveDraft}
@@ -141,6 +149,7 @@ export function Journal() {
             </svg>
             {pending ? "Saving…" : "Save"}
           </button>
+          )
         }
         trailing={
           <p className="tnum text-theme-sm text-gray-500 dark:text-gray-400">
@@ -158,7 +167,7 @@ export function Journal() {
         }
       />
 
-      {blocked && !capacity.full && !error ? (
+      {blocked && !noSheets && !capacity.full && !error ? (
         <p className="mb-3 rounded-lg bg-warning-50 px-4 py-2.5 text-theme-sm text-warning-700 dark:bg-warning-500/12 dark:text-warning-500">
           {blocked}
         </p>

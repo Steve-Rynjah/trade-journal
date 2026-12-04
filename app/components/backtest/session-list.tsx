@@ -9,10 +9,12 @@ import { createSession, deleteSession, type SessionsResult } from "@/app/backtes
 import {
   DATA_FIRST_DAY,
   DATA_LAST_DAY,
+  DEFAULT_BALANCE,
   daysBetween,
   shortDate,
   type BacktestSession,
 } from "@/lib/backtest/sessions";
+import { ACCOUNT_SIZES, FIRST_VERSION, SHEET_VERSIONS, formatAccountSize, versionLabel } from "@/lib/stats";
 
 /**
  * The sessions you can pick up again.
@@ -116,14 +118,17 @@ function SessionCard({
 
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
+            {/* Known by its version: that is the sheet its trades land on, and
+                the one name used for it across Home and Analytics. */}
             <span className="truncate text-theme-sm font-semibold text-gray-900 dark:text-white">
-              {session.name ?? session.symbol}
+              {versionLabel(session.version)}
             </span>
-            {session.name ? (
-              <span className="text-theme-xs text-gray-400">{session.symbol}</span>
-            ) : null}
+            <span className="text-theme-xs text-gray-400">{session.symbol}</span>
             <span className="rounded-full border border-gray-200 px-2 py-0.5 text-[11px] text-gray-500 dark:border-gray-700 dark:text-gray-400">
               {advanced} day{advanced === 1 ? "" : "s"} in
+            </span>
+            <span className="rounded-full bg-brand-50 px-2 py-0.5 text-[11px] font-medium text-brand-600 dark:bg-brand-500/15 dark:text-brand-400">
+              {formatAccountSize(session.balance)}
             </span>
           </div>
 
@@ -140,7 +145,7 @@ function SessionCard({
       <button
         type="button"
         disabled={pending}
-        aria-label={`Delete the ${session.name ?? session.symbol} session`}
+        aria-label={`Delete the ${versionLabel(session.version)} ${session.symbol} session`}
         onClick={() => startTransition(async () => onDeleted(await deleteSession(session.id)))}
         className="absolute right-3 top-3 rounded-md p-1.5 text-gray-300 opacity-0 transition hover:bg-error-50 hover:text-error-600 focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-40 dark:text-gray-600 dark:hover:bg-error-500/15 dark:hover:text-error-400"
       >
@@ -163,7 +168,8 @@ function CreateDialog({
 }) {
   // Somewhere with plenty of history behind it and plenty of chart ahead.
   const [day, setDay] = useState("2026-02-02");
-  const [name, setName] = useState("");
+  const [account, setAccount] = useState<number>(DEFAULT_BALANCE);
+  const [version, setVersion] = useState<number>(FIRST_VERSION);
   const [message, setMessage] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
 
@@ -182,7 +188,7 @@ function CreateDialog({
           event.preventDefault();
           setMessage(null);
           startTransition(async () => {
-            const result = await createSession(day, name);
+            const result = await createSession(day, "", account, version);
             if (result.ok) onCreated(result.session);
             else {
               setMessage(result.error);
@@ -199,21 +205,6 @@ function CreateDialog({
 
         <label className="mt-4 block">
           <span className="text-theme-xs font-medium text-gray-600 dark:text-gray-300">
-            Name
-          </span>
-          <input
-            type="text"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            placeholder="e.g. London breakouts, Feb"
-            maxLength={80}
-            autoFocus
-            className="mt-1 w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-theme-sm text-gray-900 outline-none placeholder:text-gray-400 focus:border-brand-400 dark:border-gray-800 dark:bg-white/5 dark:text-white"
-          />
-        </label>
-
-        <label className="mt-4 block">
-          <span className="text-theme-xs font-medium text-gray-600 dark:text-gray-300">
             Start date
           </span>
           <input
@@ -227,6 +218,56 @@ function CreateDialog({
           />
           <span className="mt-1 block text-theme-xs text-gray-400">
             Candles run {DATA_FIRST_DAY} to {DATA_LAST_DAY}.
+          </span>
+        </label>
+
+        <label className="mt-4 block">
+          <span className="text-theme-xs font-medium text-gray-600 dark:text-gray-300">
+            Version
+          </span>
+          <span className="relative mt-1 block">
+            <select
+              value={version}
+              onChange={(event) => setVersion(Number(event.target.value))}
+              className="w-full appearance-none rounded-lg border border-gray-200 bg-white px-3 py-2 pr-10 text-theme-sm text-gray-900 outline-none focus:border-brand-400 dark:border-gray-800 dark:bg-white/5 dark:text-white"
+            >
+              {SHEET_VERSIONS.map((value) => (
+                <option key={value} value={value}>
+                  {versionLabel(value)}
+                </option>
+              ))}
+            </select>
+            <svg className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-gray-400" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M6 9.5l6 6 6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </span>
+          <span className="mt-1 block text-theme-xs text-gray-400">
+            The sheet its trades are filed under on Home and Analytics.
+          </span>
+        </label>
+
+        <label className="mt-4 block">
+          <span className="text-theme-xs font-medium text-gray-600 dark:text-gray-300">
+            Account size
+          </span>
+          <span className="relative mt-1 block">
+            <select
+              value={account}
+              onChange={(event) => setAccount(Number(event.target.value))}
+              className="w-full appearance-none rounded-lg border border-gray-200 bg-white px-3 py-2 pr-10 text-theme-sm text-gray-900 outline-none focus:border-brand-400 dark:border-gray-800 dark:bg-white/5 dark:text-white"
+            >
+              {ACCOUNT_SIZES.map((size) => (
+                <option key={size} value={size}>
+                  {formatAccountSize(size)}
+                </option>
+              ))}
+            </select>
+            <svg className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-gray-400" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M6 9.5l6 6 6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </span>
+          <span className="mt-1 block text-theme-xs text-gray-400">
+            Every trade in this session is sized off it.
           </span>
         </label>
 

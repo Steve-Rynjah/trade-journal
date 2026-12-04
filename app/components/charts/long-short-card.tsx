@@ -26,9 +26,10 @@ export function LongShortCard({
   accountSize,
   riskPercent,
 }: {
-  trades: Pick<Trade, "direction" | "result" | "ratio">[];
+  trades: (Pick<Trade, "direction" | "result" | "ratio"> & Partial<Pick<Trade, "pnl" | "riskPercent">>)[];
   accountSize: number;
-  riskPercent: number;
+  /** Only for trades that recorded no PnL of their own (the live journal). */
+  riskPercent?: number;
 }) {
   const longTrades = trades.filter((trade) => trade.direction === "LONG");
   const shortTrades = trades.filter((trade) => trade.direction === "SHORT");

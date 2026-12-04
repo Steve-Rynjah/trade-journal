@@ -17,7 +17,10 @@ export type ToolKind =
   | "vertical-line"
   | "long-position"
   | "short-position"
-  | "text";
+  | "text"
+  | "volume-profile"
+  | "fib-retracement"
+  | "path";
 
 export type Anchor = { time: number; price: number };
 
@@ -32,6 +35,11 @@ export type Drawing = {
    * - long/short-position: [entry, target, stop] — `time` of [0] and [1] give
    *   the box's left and right edges, [2] contributes only its price
    * - text: one origin, which is the label box's top-left corner
+   * - volume-profile: the two ends of the range; only `time` is read — the
+   *   box's height comes from the candles inside it
+   * - fib-retracement: [start, end] — start is the 100% level, end is 0%,
+   *   the way TradingView reads a swing dragged from where it began
+   * - path: two or more points, joined in order
    */
   points: Anchor[];
   /** Line / border colour. */
@@ -48,7 +56,8 @@ export type Drawing = {
   fillOpacity?: number;
   /** The outline. Turning it off leaves a bare tinted block. */
   showBorder?: boolean;
-  /** Rectangle and ray: carry on to the right edge of the chart. */
+  /** Rectangle and ray: carry on to the right edge of the chart. Volume
+   *  profile: carry the POC line on past the range. */
   extend?: boolean;
   /** Position boxes. */
   stopColor?: string;
@@ -66,10 +75,95 @@ export type Drawing = {
   bold?: boolean;
   italic?: boolean;
 
+  /** Volume profile. `color` / `lineWidth` style its POC line and `fill`
+   *  / `showFill` its range background. */
+  rows?: number;
+  valueArea?: number;
+  upColor?: string;
+  downColor?: string;
+  /** Widest row as a percentage of the range's width. */
+  profileWidth?: number;
+  showPocLabel?: boolean;
+
+  /** Fib retracement. `color` / `lineWidth` style the dashed trend line,
+   *  `fill` is unused — the background takes each band's level colour. */
+  fibLevels?: FibLevel[];
+  showTrendLine?: boolean;
+  trendDash?: LineDash;
+  levelsDash?: LineDash;
+  levelsWidth?: number;
+  fibExtend?: FibExtend;
+  /** One colour for every level, overriding their own; null when off. */
+  oneColor?: string | null;
+  reverse?: boolean;
+  showPrices?: boolean;
+  showLevelLabels?: boolean;
+  levelFormat?: "percent" | "value";
+  labelX?: "left" | "center" | "right";
+  labelY?: "top" | "middle" | "bottom";
+
+  /** Path. `color` / `lineWidth` style the line itself. */
+  lineStyle?: LineDash;
+  startArrow?: boolean;
+  endArrow?: boolean;
+
   /** Set when the drawing came from a saved set, so the UI can group them. */
   setId?: string;
   locked?: boolean;
 };
+
+export type LineDash = "solid" | "dashed" | "dotted";
+export type FibExtend = "none" | "left" | "right" | "both";
+export type FibLevel = { value: number; color: string; enabled: boolean };
+
+/**
+ * TradingView's twenty-four slots, row by row as its two-column grid shows them,
+ * with the set switched on that this journal actually trades: 0.382, 0.5,
+ * 0.62, 0.66 and the 1.618 extension.
+ */
+export const FIB_LEVELS: FibLevel[] = [
+  { value: 0, color: "#787b86", enabled: true },
+  { value: 0.62, color: "#2962ff", enabled: false },
+  { value: 0.382, color: "#4aa58f", enabled: true },
+  { value: 0.5, color: "#e5474f", enabled: true },
+  { value: 0.62, color: "#4aa58f", enabled: true },
+  { value: 0.786, color: "#22b5bf", enabled: false },
+  { value: 0.66, color: "#4aa58f", enabled: true },
+  { value: 1.618, color: "#e5474f", enabled: true },
+  { value: 2.618, color: "#f23645", enabled: false },
+  { value: 3.618, color: "#9c27b0", enabled: false },
+  { value: 4.236, color: "#e91e63", enabled: false },
+  { value: 1.272, color: "#ff9800", enabled: false },
+  { value: 1, color: "#787b86", enabled: true },
+  { value: 2.272, color: "#ff9800", enabled: false },
+  { value: 2.414, color: "#4caf50", enabled: false },
+  { value: 2, color: "#089981", enabled: false },
+  { value: 3, color: "#22b5bf", enabled: false },
+  { value: 3.272, color: "#787b86", enabled: false },
+  { value: 3.414, color: "#2962ff", enabled: false },
+  { value: 4, color: "#f23645", enabled: false },
+  { value: 4.272, color: "#9c27b0", enabled: false },
+  { value: 4.414, color: "#e91e63", enabled: false },
+  { value: 4.618, color: "#ff9800", enabled: false },
+  { value: 4.764, color: "#089981", enabled: false },
+];
+
+/** The canvas dash pattern for a line style, scaled to its width. */
+export function dashPattern(dash: LineDash, width: number): number[] {
+  if (dash === "dashed") return [5 * width, 4 * width];
+  if (dash === "dotted") return [width, 2.5 * width];
+  return [];
+}
+
+/** The price a fib level sits at: `start` is 100%, `end` is 0% — or the
+ *  other way round when the drawing is reversed. */
+export function fibPrice(drawing: Drawing, value: number): number {
+  const [start, end] = drawing.points;
+  const reverse = drawing.reverse ?? false;
+  const zero = reverse ? start.price : end.price;
+  const one = reverse ? end.price : start.price;
+  return zero + (one - zero) * value;
+}
 
 export const DEFAULT_FILL_ALPHA = 0.15;
 export const STOP_COLOR = "#f23645";
@@ -80,15 +174,28 @@ export const DEFAULT_FONT_SIZE = 12;
 /** What the size dropdown offers — TradingView's ladder, minus the extremes. */
 export const FONT_SIZES = [10, 12, 14, 16, 20, 24, 28, 32, 40];
 export const DEFAULT_RISK_PERCENT = 1;
+/** Volume profile defaults: the Pine script's row count and value area, and
+ *  TradingView's teal / pink for buying and selling. */
+export const VP_ROWS = 24;
+export const VP_VALUE_AREA = 70;
+export const VP_UP_COLOR = "#26a69a";
+export const VP_DOWN_COLOR = "#ef5350";
+export const VP_WIDTH = 30;
+export const VP_FILL = "#2962ff";
+export const VP_FILL_ALPHA = 0.08;
 
 /** Reads a style field, falling back to what the tool looks like by default. */
 export function styleOf(drawing: Drawing) {
+  // A profile's line colour is its POC, which is no colour for the range tint
+  // behind the rows — and the tint has to stay faint enough to read them over.
+  const profile = drawing.kind === "volume-profile";
   return {
     line: drawing.color,
     lineWidth: drawing.lineWidth,
-    fill: drawing.fill ?? drawing.color,
-    showFill: drawing.showFill ?? true,
-    fillOpacity: drawing.fillOpacity ?? DEFAULT_FILL_ALPHA,
+    fill: drawing.fill ?? (profile ? VP_FILL : drawing.color),
+    // A fib's background starts off: the reference look is bare levels.
+    showFill: drawing.showFill ?? drawing.kind !== "fib-retracement",
+    fillOpacity: drawing.fillOpacity ?? (profile ? VP_FILL_ALPHA : DEFAULT_FILL_ALPHA),
     showBorder: drawing.showBorder ?? true,
     extend: drawing.extend ?? false,
     stopColor: drawing.stopColor ?? STOP_COLOR,
@@ -98,6 +205,28 @@ export function styleOf(drawing: Drawing) {
     fontSize: drawing.fontSize ?? DEFAULT_FONT_SIZE,
     bold: drawing.bold ?? false,
     italic: drawing.italic ?? false,
+    rows: drawing.rows ?? VP_ROWS,
+    valueArea: drawing.valueArea ?? VP_VALUE_AREA,
+    upColor: drawing.upColor ?? VP_UP_COLOR,
+    downColor: drawing.downColor ?? VP_DOWN_COLOR,
+    profileWidth: drawing.profileWidth ?? VP_WIDTH,
+    showPocLabel: drawing.showPocLabel ?? true,
+    fibLevels: drawing.fibLevels ?? FIB_LEVELS,
+    showTrendLine: drawing.showTrendLine ?? true,
+    trendDash: drawing.trendDash ?? ("dashed" as LineDash),
+    levelsDash: drawing.levelsDash ?? ("solid" as LineDash),
+    levelsWidth: drawing.levelsWidth ?? 1,
+    fibExtend: drawing.fibExtend ?? ("none" as FibExtend),
+    oneColor: drawing.oneColor ?? null,
+    reverse: drawing.reverse ?? false,
+    showPrices: drawing.showPrices ?? false,
+    showLevelLabels: drawing.showLevelLabels ?? true,
+    levelFormat: drawing.levelFormat ?? "percent",
+    labelX: drawing.labelX ?? "right",
+    labelY: drawing.labelY ?? "top",
+    lineStyle: drawing.lineStyle ?? ("solid" as LineDash),
+    startArrow: drawing.startArrow ?? false,
+    endArrow: drawing.endArrow ?? true,
   };
 }
 
@@ -110,6 +239,10 @@ export const ANCHOR_COUNT: Record<ToolKind, number> = {
   "long-position": 2,
   "short-position": 2,
   text: 1,
+  "volume-profile": 2,
+  "fib-retracement": 2,
+  // The fewest a path can be committed with; it takes as many as are clicked.
+  path: 2,
 };
 
 export const TOOL_LABEL: Record<ToolKind, string> = {
@@ -120,6 +253,9 @@ export const TOOL_LABEL: Record<ToolKind, string> = {
   "long-position": "Long Position",
   "short-position": "Short Position",
   text: "Text",
+  "volume-profile": "Fixed Range Volume Profile",
+  "fib-retracement": "Fib Retracement",
+  path: "Path",
 };
 
 export const DEFAULT_COLOR = "#2962ff";
@@ -138,13 +274,22 @@ export const ENTRY_LINE = "#787b86";
 export const TOOL_DEFAULTS: Record<ToolKind, { color: string; lineWidth: number }> = {
   rectangle: { color: DEFAULT_COLOR, lineWidth: 2 },
   trendline: { color: DEFAULT_COLOR, lineWidth: 2 },
-  "horizontal-ray": { color: DEFAULT_COLOR, lineWidth: 2 },
+  // A quiet light-grey hairline: a level to read against, not a shape that
+  // competes with the candles crossing it.
+  "horizontal-ray": { color: "#b2b5be", lineWidth: 1 },
   "vertical-line": { color: DEFAULT_COLOR, lineWidth: 2 },
   "long-position": { color: ENTRY_LINE, lineWidth: 1 },
   "short-position": { color: ENTRY_LINE, lineWidth: 1 },
   // Blue rather than the reference's white: this chart has a light theme too,
   // and white text on it is a note you cannot read.
   text: { color: DEFAULT_COLOR, lineWidth: 1 },
+  // The Pine script's red POC: it has to stand clear of both the teal and the
+  // pink rows it crosses, and of the blue range tint behind them.
+  "volume-profile": { color: "#ff0000", lineWidth: 2 },
+  // The grey dashed swing line from the reference; the levels carry the colour.
+  "fib-retracement": { color: "#787b86", lineWidth: 1 },
+  // The yellow hairline from the reference, arrowed at the end it was going.
+  path: { color: "#ffeb3b", lineWidth: 1 },
 };
 
 /**
@@ -308,7 +453,15 @@ export function newId(): string {
  */
 export function seedAnchors(kind: ToolKind, from: Anchor, to: Anchor, risk = 0): Anchor[] {
   if (kind === "horizontal-ray" || kind === "vertical-line" || kind === "text") return [from];
-  if (kind === "rectangle" || kind === "trendline") return [from, to];
+  if (
+    kind === "rectangle" ||
+    kind === "trendline" ||
+    kind === "volume-profile" ||
+    kind === "fib-retracement" ||
+    kind === "path"
+  ) {
+    return [from, to];
+  }
 
   const long = kind === "long-position";
   const reward = risk;

@@ -1,10 +1,11 @@
 /**
  * Reading and reshaping the packed candle file.
  *
- * Only 5-minute candles are stored; 15m, 1h and 4h are folded up from them on
- * the fly. That is not just a size trick — replay needs a *partly formed* higher
- * timeframe candle (the 1h bar that is only 20 minutes old), which you can only
- * build if you still have the five-minute pieces it is made of.
+ * Only 1-minute candles are stored; 5m, 15m, 1h and 4h are folded up from them
+ * on the fly. That is not just a size trick — replay needs a *partly formed*
+ * higher timeframe candle (the 1h bar that is only 20 minutes old), which you
+ * can only build if you still have the one-minute pieces it is made of, and a
+ * one-minute replay step needs one-minute bars to step through.
  */
 
 /** Bytes per packed candle — must match `scripts/ingest-eurusd.mjs`. */
@@ -17,6 +18,9 @@ const INTS_PER_BAR = BAR_BYTES / 4;
 export type Timeframe = "5m" | "15m" | "1h" | "4h";
 
 export const TIMEFRAMES: readonly Timeframe[] = ["5m", "15m", "1h", "4h"] as const;
+
+/** Seconds per candle in the stored file — the replay cursor's resolution. */
+export const BASE_SECONDS = 60;
 
 export const TIMEFRAME_SECONDS: Record<Timeframe, number> = {
   "5m": 300,
@@ -38,18 +42,18 @@ export type Candle = {
 /**
  * A timeframe's candles plus the base-index each one starts at.
  *
- * `starts` is what makes replay cheap: given a position in the 5-minute array,
+ * `starts` is what makes replay cheap: given a position in the 1-minute array,
  * a binary search finds the containing candle without re-folding the series.
  */
 export type Series = {
   timeframe: Timeframe;
   candles: Candle[];
-  /** `starts[i]` is the index in the 5m array where `candles[i]` opens. */
+  /** `starts[i]` is the index in the 1m base array where `candles[i]` opens. */
   starts: Int32Array;
 };
 
 /**
- * Turns the packed file into 5-minute candles.
+ * Turns the packed file into 1-minute candles.
  *
  * The typed-array views assume little-endian, which every platform Next.js
  * builds for is, and which the writer in `scripts/ingest-eurusd.mjs` matches.
@@ -82,7 +86,7 @@ export function decodeCandles(buffer: ArrayBuffer): Candle[] {
 }
 
 /**
- * Folds 5-minute candles up into `timeframe`.
+ * Folds 1-minute candles up into `timeframe`.
  *
  * Buckets are aligned to whole multiples of the timeframe from the epoch, so a
  * 4h candle always opens at 00:00, 04:00, 08:00 … UTC regardless of where the
@@ -92,7 +96,7 @@ export function decodeCandles(buffer: ArrayBuffer): Candle[] {
 export function aggregate(base: Candle[], timeframe: Timeframe): Series {
   const span = TIMEFRAME_SECONDS[timeframe];
 
-  if (timeframe === "5m") {
+  if (span === BASE_SECONDS) {
     const starts = new Int32Array(base.length);
     for (let i = 0; i < base.length; i++) starts[i] = i;
     return { timeframe, candles: base, starts };
@@ -135,9 +139,9 @@ export function aggregate(base: Candle[], timeframe: Timeframe): Series {
 }
 
 /**
- * The series as it looked when the 5-minute candle at `cursor` had just closed.
+ * The series as it looked when the 1-minute candle at `cursor` had just closed.
  *
- * The final candle is rebuilt from its own 5-minute pieces so a higher timeframe
+ * The final candle is rebuilt from its own 1-minute pieces so a higher timeframe
  * shows the same half-finished bar a trader would have been staring at, instead
  * of snapping between completed candles.
  */
@@ -174,7 +178,7 @@ export function sliceAt(series: Series, base: Candle[], cursor: number): Candle[
   return settled;
 }
 
-/** Index of the candle in `series` that contains the 5-minute bar `baseIndex`. */
+/** Index of the candle in `series` that contains the 1-minute bar `baseIndex`. */
 export function candleIndexAt(series: Series, baseIndex: number): number {
   const starts = series.starts;
   let low = 0;

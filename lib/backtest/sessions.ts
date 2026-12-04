@@ -20,6 +20,8 @@ export type BacktestSession = {
   /** How much time one replay step advances. */
   stepSeconds: number;
   balance: number;
+  /** The version sheet (v1–v5) its trades are filed under on Home and Analytics. */
+  version: number;
   drawings: Drawing[];
   updatedAt: string;
 };
@@ -34,8 +36,9 @@ export type BacktestSession = {
 export const DATA_FIRST_DAY = "2025-01-02";
 export const DATA_LAST_DAY = "2026-08-26";
 
-/** Replay step choices. The 5-minute floor is the resolution of the data. */
+/** Replay step choices. The 1-minute floor is the resolution of the data. */
 export const STEP_CHOICES = [
+  { seconds: 60, label: "1m" },
   { seconds: 300, label: "5m" },
   { seconds: 900, label: "15m" },
   { seconds: 1_800, label: "30m" },

@@ -6,6 +6,7 @@ import { useState, type ReactNode } from "react";
 
 import { signOut } from "@/app/auth-actions";
 import { SetupNotice } from "../setup-notice";
+import type { BacktestSession } from "@/lib/backtest/sessions";
 import { AppData } from "./app-data";
 import { ResetTab } from "./reset-tab";
 import { ThemeToggle } from "./theme-toggle";
@@ -112,10 +113,13 @@ const NAV = [
 
 export function AppShell({
   result,
+  sessions,
   email,
   children,
 }: {
   result: LoadResult;
+  /** Backtest sessions — the versions they use are the only ones offered. */
+  sessions: BacktestSession[];
   /** Absent only before Supabase is configured, when there is nobody to name. */
   email?: string;
   children: ReactNode;
@@ -210,6 +214,7 @@ export function AppShell({
             <li className="mt-1 border-t border-gray-200 pt-1 dark:border-gray-800">
               <ResetTab
                 trades={result.ok ? result.trades : []}
+                sessions={sessions}
                 onOpen={() => setMenuOpen(false)}
               />
             </li>
@@ -265,7 +270,9 @@ export function AppShell({
             dropdowns then open behind the card beneath them. */}
         <main key={pathname} className="animate-rise p-4 sm:p-6">
           {result.ok ? (
-            <AppData trades={result.trades}>{children}</AppData>
+            <AppData trades={result.trades} sessions={sessions}>
+              {children}
+            </AppData>
           ) : (
             <SetupNotice {...result.notice} />
           )}

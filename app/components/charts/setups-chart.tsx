@@ -1,7 +1,7 @@
 import type { SetupScore } from "@/lib/stats";
 
 /**
- * How the Asia setups are treating you: +1 for every tagged trade that won,
+ * How the London Open and NY Open setups are treating you: +1 for every tagged trade that won,
  * −1 for every one that lost, break evens nothing.
  *
  * Drawn exactly like Trading days — bars scaled against the strongest setup,
@@ -58,7 +58,7 @@ export function SetupsChart({ rows }: { rows: SetupScore[] }) {
 
       <p className="tnum mt-5 border-t border-gray-100 pt-4 text-theme-xs text-gray-500 dark:border-gray-800 dark:text-gray-400">
         {traded === 0
-          ? "No Asia setups tagged this month"
+          ? "No London Open or NY Open trades this month"
           : `${wins} won · ${losses} lost · ${traded} tagged`}
       </p>
     </div>

@@ -85,6 +85,12 @@ export function PeriodFilter({
     };
   });
 
+  // No backtest session and nothing logged: there is no sheet to pick, so no
+  // picker — not even a "–" standing in for one.
+  if (versions.length === 0) {
+    return action ? <div className="mb-5 flex flex-wrap items-center gap-3">{action}</div> : null;
+  }
+
   return (
     <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
       <div className="flex flex-wrap items-center gap-3">

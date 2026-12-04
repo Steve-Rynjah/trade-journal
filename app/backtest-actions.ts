@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 
 import { currentUser } from "@/lib/auth";
+import { ACCOUNT_SIZES, FIRST_VERSION, SHEET_VERSIONS } from "@/lib/stats";
 import { createClient } from "@/lib/supabase/server";
 import {
   MAX_SET_NAME,
@@ -184,7 +185,7 @@ export type SessionsResult =
 export type SessionResult = { ok: true; session: BacktestSession } | { ok: false; error: string };
 
 const SESSION_COLUMNS =
-  "id, name, symbol, start_time, cursor_time, timeframe, step_seconds, balance, drawings, updated_at";
+  "id, name, symbol, start_time, cursor_time, timeframe, step_seconds, balance, version, drawings, updated_at";
 
 type SessionRow = {
   id: string;
@@ -195,6 +196,7 @@ type SessionRow = {
   timeframe: string;
   step_seconds: number;
   balance: number | string;
+  version: number | null;
   drawings: unknown;
   updated_at: string;
 };
@@ -209,6 +211,7 @@ function toSession(row: SessionRow): BacktestSession {
     timeframe: row.timeframe as BacktestSession["timeframe"],
     stepSeconds: row.step_seconds,
     balance: Number(row.balance),
+    version: row.version ?? 1,
     drawings: parseDrawings(row.drawings),
     updatedAt: row.updated_at,
   };
@@ -251,10 +254,15 @@ export async function loadSession(id: string): Promise<SessionResult> {
  * chart shows history up to it and nothing after — everything past the cursor
  * is what you are about to trade blind.
  *
- * `balance` is seeded from the default rather than asked for. Nothing trades
- * against it yet, and a number you cannot spend is a question not worth asking.
+ * `balance` is the account the session trades: every position's risk and the
+ * trade panel's PnL are sized off it.
  */
-export async function createSession(startDay: string, name = ""): Promise<SessionResult> {
+export async function createSession(
+  startDay: string,
+  name = "",
+  balance: number = DEFAULT_BALANCE,
+  version: number = FIRST_VERSION,
+): Promise<SessionResult> {
   const user = await currentUser();
   if (!user) return { ok: false, error: "Sign in to use backtest sessions." };
 
@@ -271,6 +279,12 @@ export async function createSession(startDay: string, name = ""): Promise<Sessio
   if (trimmedName.length > 80) {
     return { ok: false, error: "Keep the session name to 80 characters or fewer." };
   }
+  if (!(ACCOUNT_SIZES as readonly number[]).includes(balance)) {
+    return { ok: false, error: "Pick an account size: $5K, $10K, $25K, $50K or $100K." };
+  }
+  if (!(SHEET_VERSIONS as readonly number[]).includes(version)) {
+    return { ok: false, error: "Pick a version, v1 to v5." };
+  }
   const startedAt = new Date(`${startDay}T00:00:00Z`).toISOString();
 
   const supabase = await createClient();
@@ -284,7 +298,8 @@ export async function createSession(startDay: string, name = ""): Promise<Sessio
       cursor_time: startedAt,
       timeframe: "4h",
       step_seconds: 3600,
-      balance: DEFAULT_BALANCE,
+      balance,
+      version,
     })
     .select(SESSION_COLUMNS)
     .single();

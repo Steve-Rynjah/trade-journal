@@ -107,7 +107,7 @@ export function ReplayBar({
           reads as chosen and the button keeps saying "Skip to". Watching one
           London and wanting the next means skipping two whole sessions, which
           is a long time to hold the step button down. */}
-      <span title="Jump to the next session open">
+      <span title="Jump to the next session — London and New York stop at the close before them, so the gap plays out">
         <SelectMenu<SessionKey | null>
           label="Skip to"
           value={null}

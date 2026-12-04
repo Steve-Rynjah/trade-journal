@@ -2,13 +2,14 @@
 
 import { createContext, useContext, useState, type ReactNode } from "react";
 
+import type { BacktestSession } from "@/lib/backtest/sessions";
 import {
   ACCOUNT_SIZES,
   DEFAULT_RISK_PERCENT,
   FIRST_VERSION,
   MONTHS,
-  SHEET_VERSIONS,
-  isSheetVersion,
+  availableVersions,
+  latestSheet,
   versionLabel,
   type AccountSize,
   type RiskPercent,
@@ -50,6 +51,13 @@ type PeriodStore = {
 
 const PeriodContext = createContext<PeriodStore | null>(null);
 
+const SessionsContext = createContext<BacktestSession[]>([]);
+
+/** Every backtest session, for the pages that are scoped by them. */
+export function useSessions(): BacktestSession[] {
+  return useContext(SessionsContext);
+}
+
 export function usePeriod(): PeriodStore {
   const period = useContext(PeriodContext);
   if (period === null) {
@@ -62,7 +70,10 @@ export type Sheet = {
   month: number;
   year: number;
   version: number;
-  /** The versions on offer — the same five for every month. */
+  /**
+   * The versions on offer: those backtest sessions use, plus any holding
+   * trades. Empty before the first session, when no picker is shown at all.
+   */
   versions: readonly number[];
   /** `August 2026 · v2` — one phrase both tabs title themselves with. */
   label: string;
@@ -71,29 +82,39 @@ export type Sheet = {
 /** The sheet on screen: the month, the year and the run, as one thing. */
 export function useSheet(): Sheet {
   const { month, year, version } = usePeriod();
-  const active = isSheetVersion(version) ? version : FIRST_VERSION;
+  const trades = useTrades();
+  const sessions = useSessions();
+  const versions = availableVersions(trades, sessions);
+  // Stay on the chosen version while it exists; otherwise the first one that
+  // does, or v1 when there is nothing yet (a trade typed by hand lands there).
+  const active = versions.includes(version) ? version : (versions[0] ?? FIRST_VERSION);
 
   return {
     month,
     year,
     version: active,
-    versions: SHEET_VERSIONS,
+    versions,
     label: `${MONTHS[month - 1]} ${year} · ${versionLabel(active)}`,
   };
 }
 
 export function AppData({
   trades,
+  sessions,
   children,
 }: {
   trades: TradeWithScreenshot[];
+  sessions: BacktestSession[];
   children: ReactNode;
 }) {
   const today = new Date();
-  const [month, setMonth] = useState(today.getUTCMonth() + 1);
-  const [year, setYear] = useState(today.getUTCFullYear());
+  // Opens on the sheet of the latest trade (e.g. one just submitted from the
+  // chart), falling back to this month when nothing is logged yet.
+  const [opening] = useState(() => latestSheet(trades));
+  const [month, setMonth] = useState(opening?.month ?? today.getUTCMonth() + 1);
+  const [year, setYear] = useState(opening?.year ?? today.getUTCFullYear());
   // Typed wider than the literal FIRST_VERSION so the setter takes any sheet.
-  const [version, setVersion] = useState<number>(FIRST_VERSION);
+  const [version, setVersion] = useState<number>(opening?.version ?? FIRST_VERSION);
   const [accountSize, setAccountSize] = useState<AccountSize>(ACCOUNT_SIZES[0]);
   const [riskPercent, setRiskPercent] = useState<RiskPercent>(DEFAULT_RISK_PERCENT);
 
@@ -114,7 +135,9 @@ export function AppData({
 
   return (
     <TradesContext.Provider value={trades}>
-      <PeriodContext.Provider value={period}>{children}</PeriodContext.Provider>
+      <SessionsContext.Provider value={sessions}>
+        <PeriodContext.Provider value={period}>{children}</PeriodContext.Provider>
+      </SessionsContext.Provider>
     </TradesContext.Provider>
   );
 }

@@ -80,6 +80,7 @@ export function ColourPicker({
   onChange,
   onOpacity,
   onClose,
+  align = "left",
 }: {
   /** Hex, or rgba when the colour carries its own alpha. */
   value: string;
@@ -92,6 +93,9 @@ export function ColourPicker({
   onChange: (colour: string) => void;
   onOpacity?: (opacity: number) => void;
   onClose: () => void;
+  /** Which edge of the swatch the palette hangs from — right for a swatch
+   *  near the right of a panel, so the palette does not spill off it. */
+  align?: "left" | "right";
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const parsed = splitAlpha(value);
@@ -135,7 +139,7 @@ export function ColourPicker({
   return (
     <div
       ref={ref}
-      className="absolute left-0 top-full z-50 mt-1.5 w-[17.5rem] rounded-xl border border-gray-200 bg-white p-3 shadow-2xl dark:border-gray-700 dark:bg-[#1e222d]"
+      className={`absolute ${align === "right" ? "right-0" : "left-0"} top-full z-50 mt-1.5 w-[17.5rem] rounded-xl border border-gray-200 bg-white p-3 shadow-2xl dark:border-gray-700 dark:bg-[#1e222d]`}
     >
       <div className="space-y-1">
         {ROWS.map((row, i) => (

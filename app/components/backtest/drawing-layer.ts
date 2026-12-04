@@ -24,13 +24,27 @@ import type { CanvasRenderingTarget2D } from "fancy-canvas";
 import type { Candle, Timeframe } from "@/lib/backtest/candles";
 import { displayStamp } from "@/lib/backtest/display-time";
 import {
+  dashPattern,
+  fibPrice,
+  logicalToTime,
   positionStats,
   styleOf,
   timeToLogical,
   type Anchor,
   type Drawing,
+  type FibLevel,
   type Screen,
 } from "@/lib/backtest/drawings";
+import { volumeProfile, type VolumeProfile } from "@/lib/backtest/volume-profile";
+
+/** A volume profile placed on screen: its range box and the profile inside. */
+export type ProfileFrame = {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  profile: VolumeProfile | null;
+};
 
 /** Everything the layer needs to paint a frame. */
 export type LayerState = {
@@ -67,6 +81,8 @@ const TEXT_PAD_Y = 4;
 const TEXT_LINE_RATIO = 1.35;
 /** The grey a placeholder and its dashed box are drawn in. */
 const TEXT_GHOST = "rgba(150, 156, 170, 0.9)";
+/** The thin grey edges a volume profile's range is marked out with while placing. */
+const PROFILE_EDGE = "rgba(150, 156, 170, 0.85)";
 
 /** The CSS font string a label is set in. */
 export function textFont(drawing: Drawing): string {
@@ -139,6 +155,12 @@ export class DrawingLayer implements ISeriesPrimitive<Time> {
   private readonly views: IPrimitivePaneView[] = [new DrawingPaneView(this)];
   private readonly priceBandViews: IPrimitivePaneView[] = [new PriceBandView(this)];
   private readonly timeBandViews: IPrimitivePaneView[] = [new TimeBandView(this)];
+  /**
+   * Last profile worked out per drawing, keyed on everything it depends on.
+   * A repaint happens on every pointer move and replay tick; re-binning a few
+   * hundred candles each time is cheap, but not free when there are several.
+   */
+  private readonly profiles = new Map<string, { key: string; profile: VolumeProfile | null }>();
 
   attached(param: SeriesAttachedParameter<Time, SeriesType>): void {
     this.chart = param.chart;
@@ -183,20 +205,69 @@ export class DrawingLayer implements ISeriesPrimitive<Time> {
 
   priceAxisViews(): readonly ISeriesPrimitiveAxisView[] {
     const active = this.activePosition();
-    if (!active || !this.series) {
+    const cursor = this.cursor();
+    if ((!active && !cursor) || !this.series) {
       // Same array identity when there is nothing to show — the library caches
       // on reference and a fresh [] every frame would defeat that.
       return EMPTY_AXIS_VIEWS;
     }
 
-    const style = styleOf(active);
-    const [entry, target, stop] = active.points;
+    const views: ISeriesPrimitiveAxisView[] = [];
+    if (active) {
+      const style = styleOf(active);
+      const [entry, target, stop] = active.points;
+      views.push(
+        new LevelAxisView(this, entry.price, style.line, "#ffffff"),
+        new LevelAxisView(this, target.price, style.targetColor, "#ffffff"),
+        new LevelAxisView(this, stop.price, style.stopColor, "#ffffff"),
+      );
+    }
+    if (cursor) views.push(new LevelAxisView(this, cursor.price, CURSOR_CHIP, "#ffffff"));
+    return views;
+  }
 
-    return [
-      new LevelAxisView(this, entry.price, style.line, "#ffffff"),
-      new LevelAxisView(this, target.price, style.targetColor, "#ffffff"),
-      new LevelAxisView(this, stop.price, style.stopColor, "#ffffff"),
-    ];
+  /**
+   * The drawing whose time span the date strip should mark: a position or a
+   * volume profile being worked on, or a profile still being dragged out.
+   */
+  activeRange(): { from: number; to: number } | null {
+    const { draft } = this.state;
+    if (draft?.kind === "volume-profile" && draft.points.length === 2) {
+      return { from: draft.points[0].time, to: draft.points[1].time };
+    }
+    const position = this.activePosition();
+    if (position) return { from: position.points[0].time, to: position.points[1].time };
+
+    const { drawings, selectedId, hoveredId } = this.state;
+    const profile = drawings.find(
+      (d) => (d.id === selectedId || d.id === hoveredId) && d.kind === "volume-profile",
+    );
+    return profile ? { from: profile.points[0].time, to: profile.points[1].time } : null;
+  }
+
+  /**
+   * Where the pointer is, in chart terms, while the overlay owns it.
+   *
+   * With a tool armed or a handle in hand the chart never sees the mouse, so
+   * its own crosshair — and the day-and-time chip it puts on the date strip —
+   * is gone exactly when placing something precisely needs it most. The layer
+   * puts that chip back from the guide point.
+   */
+  cursor(): { time: number; price: number; x: number; y: number } | null {
+    const guide = this.state.guide;
+    const size = this.size();
+    if (!guide || !size || !this.chart || !this.series) return null;
+    // Over the axes themselves there is no time or price to report.
+    if (guide.x < 0 || guide.x > size.width || guide.y < 0 || guide.y > size.height) return null;
+    const logical = this.chart.timeScale().coordinateToLogical(guide.x);
+    const price = this.series.coordinateToPrice(guide.y);
+    if (logical === null || price === null) return null;
+    return {
+      time: logicalToTime(this.state.candles, logical as number, this.state.timeframe),
+      price,
+      x: guide.x,
+      y: guide.y,
+    };
   }
 
   /**
@@ -207,17 +278,25 @@ export class DrawingLayer implements ISeriesPrimitive<Time> {
    * counting candles.
    */
   timeAxisViews(): readonly ISeriesPrimitiveAxisView[] {
-    const active = this.activePosition();
-    if (!active || !this.chart) return EMPTY_AXIS_VIEWS;
+    const range = this.activeRange();
+    const cursor = this.cursor();
+    if ((!range && !cursor) || !this.chart) return EMPTY_AXIS_VIEWS;
 
-    const [entry, target] = active.points;
-    const left = Math.min(entry.time, target.time);
-    const right = Math.max(entry.time, target.time);
-
-    return [
-      new EdgeAxisView(this, left, "#434651"),
-      new EdgeAxisView(this, right, "#2962ff"),
-    ];
+    const views: ISeriesPrimitiveAxisView[] = [];
+    if (range) {
+      const left = Math.min(range.from, range.to);
+      const right = Math.max(range.from, range.to);
+      // A position's chips keep their grey-then-blue; a profile's ends are
+      // both blue, the way TradingView marks a fixed range.
+      const profile = !this.activePosition();
+      views.push(
+        new EdgeAxisView(this, left, profile ? "#2962ff" : "#434651"),
+        new EdgeAxisView(this, right, "#2962ff"),
+      );
+    }
+    // Last, so it is painted over an edge chip it happens to cross.
+    if (cursor) views.push(new EdgeAxisView(this, cursor.time, CURSOR_CHIP, cursor.x));
+    return views;
   }
 
   /** Bands on the price axis covering the reward and the risk. */
@@ -227,7 +306,7 @@ export class DrawingLayer implements ISeriesPrimitive<Time> {
 
   /** A band on the date strip covering how long the trade runs. */
   timeAxisPaneViews(): readonly IPrimitivePaneView[] {
-    return this.activePosition() ? this.timeBandViews : EMPTY_PANE_VIEWS;
+    return this.activeRange() ? this.timeBandViews : EMPTY_PANE_VIEWS;
   }
 
   /** Hand the layer a new frame's worth of state and ask for a repaint. */
@@ -343,6 +422,59 @@ export class DrawingLayer implements ISeriesPrimitive<Time> {
     return this.logicalToX(timeToLogical(this.state.candles, time, this.state.timeframe));
   }
 
+  /**
+   * The volume profile for a drawing's range, from the candles shown so far.
+   *
+   * Reads `state.candles`, which during replay stops at the replay bar — so a
+   * profile never contains volume from bars that have not happened yet.
+   */
+  profileOf(drawing: Drawing): VolumeProfile | null {
+    const [a, b] = drawing.points;
+    if (!a || !b) return null;
+    const style = styleOf(drawing);
+    const candles = this.state.candles;
+    const tail = candles[candles.length - 1];
+    const key = [
+      a.time,
+      b.time,
+      style.rows,
+      style.valueArea,
+      candles.length,
+      candles[0]?.time,
+      tail?.close,
+      tail?.high,
+      tail?.low,
+      tail?.volume,
+    ].join(":");
+
+    const cached = this.profiles.get(drawing.id);
+    if (cached?.key === key) return cached.profile;
+
+    const profile = volumeProfile(candles, a.time, b.time, style.rows, style.valueArea);
+    this.profiles.set(drawing.id, { key, profile });
+    return profile;
+  }
+
+  /**
+   * Where a volume profile sits on screen. Without candles in the range there
+   * is nothing to measure a height from, so the anchors' own prices stand in —
+   * the box stays visible and grabbable while it is dragged over a weekend.
+   */
+  profileFrame(drawing: Drawing): ProfileFrame | null {
+    const [a, b] = drawing.points;
+    if (!a || !b) return null;
+    const xa = this.timeToX(a.time);
+    const xb = this.timeToX(b.time);
+    if (xa === null || xb === null) return null;
+
+    const profile = this.profileOf(drawing);
+    const top = this.priceToY(profile ? profile.top : Math.max(a.price, b.price));
+    const bottom = this.priceToY(profile ? profile.bottom : Math.min(a.price, b.price));
+    if (top === null || bottom === null) return null;
+
+    return { left: Math.min(xa, xb), right: Math.max(xa, xb), top, bottom, profile };
+  }
+
   /** Chart width and height in CSS pixels, used to extend rays and lines. */
   size(): { width: number; height: number } | null {
     if (!this.chart) return null;
@@ -356,6 +488,9 @@ export class DrawingLayer implements ISeriesPrimitive<Time> {
 const EMPTY_AXIS_VIEWS: readonly ISeriesPrimitiveAxisView[] = [];
 const EMPTY_PANE_VIEWS: readonly IPrimitivePaneView[] = [];
 
+/** The crosshair's own chip colour, so the stand-in reads as the real thing. */
+const CURSOR_CHIP = "#363a45";
+
 /** Tint used for the axis range bands, matching the selection blue. */
 const BAND = "rgba(41, 98, 255, 0.22)";
 
@@ -365,10 +500,13 @@ class EdgeAxisView implements ISeriesPrimitiveAxisView {
     private readonly layer: DrawingLayer,
     private readonly time: number,
     private readonly back: string,
+    /** Pin the chip to this pixel instead of the time's — the cursor chip
+     *  follows the pointer exactly, not the nearest bar. */
+    private readonly x?: number,
   ) {}
 
   coordinate(): number {
-    return this.layer.timeToX(this.time) ?? -100;
+    return this.x ?? this.layer.timeToX(this.time) ?? -100;
   }
 
   text(): string {
@@ -426,12 +564,11 @@ class TimeBandView implements IPrimitivePaneView {
   constructor(private readonly layer: DrawingLayer) {}
 
   renderer(): IPrimitivePaneRenderer | null {
-    const active = this.layer.activePosition();
-    if (!active) return null;
+    const range = this.layer.activeRange();
+    if (!range) return null;
 
-    const [entry, target] = active.points;
-    const a = this.layer.timeToX(entry.time);
-    const b = this.layer.timeToX(target.time);
+    const a = this.layer.timeToX(range.from);
+    const b = this.layer.timeToX(range.to);
     if (a === null || b === null) return null;
 
     return {
@@ -481,6 +618,40 @@ class LevelAxisView implements ISeriesPrimitiveAxisView {
   }
 }
 
+/** One fib level placed on screen. */
+export type FibLine = { level: FibLevel; price: number; y: number; color: string };
+
+/**
+ * Where a fib retracement's levels sit on screen, sorted top to bottom.
+ *
+ * Shared by the renderer and the hit-test, for the same reason as
+ * `handlePoints`: the line you see and the line you can grab are one line.
+ */
+export function fibGeometry(
+  drawing: Drawing,
+  screen: Screen[],
+  layer: DrawingLayer,
+  width: number,
+): { left: number; right: number; lines: FibLine[] } {
+  const style = styleOf(drawing);
+  const [a, b] = screen;
+  const extendLeft = style.fibExtend === "left" || style.fibExtend === "both";
+  const extendRight = style.fibExtend === "right" || style.fibExtend === "both";
+  const left = extendLeft ? 0 : Math.min(a.x, b.x);
+  const right = extendRight ? width : Math.max(a.x, b.x);
+
+  const lines: FibLine[] = [];
+  for (const level of style.fibLevels) {
+    if (!level.enabled || !Number.isFinite(level.value)) continue;
+    const price = fibPrice(drawing, level.value);
+    const y = layer.priceToY(price);
+    if (y === null) continue;
+    lines.push({ level, price, y, color: style.oneColor ?? level.color });
+  }
+  lines.sort((p, q) => p.y - q.y);
+  return { left, right, lines };
+}
+
 /**
  * Where a drawing's grab handles sit.
  *
@@ -488,7 +659,19 @@ class LevelAxisView implements ISeriesPrimitiveAxisView {
  * and the circle you can grab were computed separately, they would drift the
  * first time either was adjusted.
  */
-export function handlePoints(drawing: Drawing, screen: Screen[]): Screen[] {
+export function handlePoints(drawing: Drawing, screen: Screen[], layer?: DrawingLayer): Screen[] {
+  // The two ends of the range, pinned to the box's top and bottom corners the
+  // way TradingView pins them: the anchors' prices mean nothing here, so a grip
+  // floating wherever the click happened to land would only mislead.
+  if (drawing.kind === "volume-profile") {
+    const frame = layer?.profileFrame(drawing);
+    if (!frame) return screen;
+    return [
+      { x: screen[0].x, y: frame.top },
+      { x: screen[1].x, y: frame.bottom },
+    ];
+  }
+
   // A label has no grips. Its whole box is the grab target and the outline
   // already says so — a lone circle on one corner only invites a drag that
   // would resize nothing.
@@ -546,7 +729,7 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
       for (const drawing of state.drawings) {
         this.paint(ctx, drawing, size, drawing.id === state.selectedId, drawing.id === state.hoveredId);
       }
-      if (state.draft) this.paint(ctx, state.draft, size, false, false);
+      if (state.draft) this.paint(ctx, state.draft, size, false, false, true);
 
       ctx.restore();
     });
@@ -558,6 +741,7 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
     size: { width: number; height: number },
     selected: boolean,
     hovered: boolean,
+    draft = false,
   ): void {
     const resolved = drawing.points.map((anchor) => this.layer.toScreen(anchor));
     if (resolved.some((point) => point === null)) return;
@@ -610,9 +794,40 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
       case "text":
         this.text(ctx, drawing, screen[0], selected || hovered);
         break;
+
+      case "path":
+        this.path(ctx, drawing, screen);
+        break;
+
+      case "fib-retracement":
+        // Until the swing has some length there is nothing to measure levels
+        // from — all of them would sit on one line under the cursor. Show the
+        // start grip alone and let the levels open out as the drag does.
+        if (draft && Math.hypot(screen[1].x - screen[0].x, screen[1].y - screen[0].y) < 4) {
+          this.handles(ctx, [screen[0]]);
+          return;
+        }
+        this.fib(ctx, drawing, screen, size);
+        if (draft) {
+          this.handles(ctx, screen);
+          return;
+        }
+        break;
+
+      case "volume-profile":
+        if (draft) {
+          // Still being placed: just the two ends, as full-height lines, and
+          // the rubber band between the grips. The profile only appears once
+          // the "to" end is let go — recomputing it on every pixel of the drag
+          // would only flicker rows that are about to change again.
+          this.profileDraft(ctx, screen, size);
+          return;
+        }
+        this.volumeProfile(ctx, drawing, size, selected || hovered);
+        break;
     }
 
-    if (selected || hovered) this.handles(ctx, handlePoints(drawing, screen));
+    if (selected || hovered) this.handles(ctx, handlePoints(drawing, screen, this.layer));
   }
 
   /**
@@ -646,6 +861,197 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
       ctx.setLineDash(active ? [] : [3, 3]);
       // Half-pixel inset so a 1px outline lands on a pixel instead of across two.
       ctx.strokeRect(box.x + 0.5, box.y + 0.5, box.width - 1, box.height - 1);
+    }
+
+    ctx.restore();
+  }
+
+  private profileDraft(
+    ctx: CanvasRenderingContext2D,
+    screen: Screen[],
+    size: { width: number; height: number },
+  ): void {
+    const [a, b] = screen;
+    ctx.save();
+    ctx.strokeStyle = PROFILE_EDGE;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([]);
+    this.line(ctx, { x: a.x, y: 0 }, { x: a.x, y: size.height });
+    this.line(ctx, { x: b.x, y: 0 }, { x: b.x, y: size.height });
+    this.line(ctx, a, b);
+    ctx.restore();
+    this.handles(ctx, [a, b]);
+  }
+
+  /**
+   * A fixed range volume profile: rows growing rightwards from the range's
+   * left edge, buying volume then selling volume end to end, the value area
+   * drawn solid and the rest faint, and the POC across the whole range.
+   */
+  private volumeProfile(
+    ctx: CanvasRenderingContext2D,
+    drawing: Drawing,
+    size: { width: number; height: number },
+    active: boolean,
+  ): void {
+    const frame = this.layer.profileFrame(drawing);
+    if (!frame) return;
+    const style = styleOf(drawing);
+    const { left, right, top, bottom, profile } = frame;
+    const width = Math.max(right - left, 1);
+
+    if (style.showFill) {
+      ctx.fillStyle = withAlpha(style.fill, style.fillOpacity);
+      ctx.fillRect(left, top, width, bottom - top);
+    }
+
+    if (active) {
+      ctx.save();
+      ctx.strokeStyle = withAlpha(HANDLE_STROKE, 0.6);
+      ctx.lineWidth = 1;
+      ctx.strokeRect(left + 0.5, top + 0.5, width - 1, bottom - top - 1);
+      ctx.restore();
+    }
+
+    if (!profile) return;
+
+    const longest = (width * style.profileWidth) / 100;
+    for (let x = 0; x < profile.total.length; x++) {
+      const y1 = this.layer.priceToY(profile.levels[x + 1]);
+      const y2 = this.layer.priceToY(profile.levels[x]);
+      if (y1 === null || y2 === null) continue;
+
+      // A one-pixel gap between rows once they are tall enough to spare it,
+      // which is what makes them read as rows rather than one solid shape.
+      const gap = y2 - y1 > 3 ? 1 : 0;
+      const rowTop = y1 + gap / 2;
+      const rowHeight = Math.max(y2 - y1 - gap, 0.5);
+      const inValue = x >= profile.vaLow && x <= profile.vaHigh;
+      const upWidth = (profile.up[x] / profile.maxVolume) * longest;
+      const downWidth = (profile.down[x] / profile.maxVolume) * longest;
+
+      ctx.fillStyle = withAlpha(style.upColor, inValue ? 0.7 : 0.3);
+      ctx.fillRect(left, rowTop, upWidth, rowHeight);
+      ctx.fillStyle = withAlpha(style.downColor, inValue ? 0.7 : 0.3);
+      ctx.fillRect(left + upWidth, rowTop, downWidth, rowHeight);
+    }
+
+    const pocY = this.layer.priceToY(profile.pocPrice);
+    if (pocY === null) return;
+    ctx.strokeStyle = style.line;
+    ctx.lineWidth = style.lineWidth;
+    this.line(ctx, { x: left, y: pocY }, { x: style.extend ? size.width : right, y: pocY });
+
+    if (style.showPocLabel && active) {
+      const label = `POC ${profile.pocPrice.toFixed(5)}`;
+      ctx.font = FONT;
+      pill(ctx, label, (style.extend ? Math.min(size.width - 110, right) : right) + 6, pocY, style.line, "#ffffff");
+    }
+  }
+
+  /** A polyline through every point in order, with an arrowhead on either
+   *  end when asked for. */
+  private path(ctx: CanvasRenderingContext2D, drawing: Drawing, screen: Screen[]): void {
+    if (screen.length < 2) return;
+    const style = styleOf(drawing);
+
+    ctx.save();
+    ctx.setLineDash(dashPattern(style.lineStyle, style.lineWidth));
+    ctx.beginPath();
+    ctx.moveTo(screen[0].x, screen[0].y);
+    for (let i = 1; i < screen.length; i++) ctx.lineTo(screen[i].x, screen[i].y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    if (style.startArrow) arrowHead(ctx, screen[1], screen[0], style.lineWidth);
+    if (style.endArrow) arrowHead(ctx, screen[screen.length - 2], screen[screen.length - 1], style.lineWidth);
+    ctx.restore();
+  }
+
+  /**
+   * A fib retracement: a level line per enabled ratio between the swing's two
+   * ends, an optional tint between neighbouring levels, the dashed swing line
+   * itself, and a label on each level.
+   */
+  private fib(
+    ctx: CanvasRenderingContext2D,
+    drawing: Drawing,
+    screen: Screen[],
+    size: { width: number; height: number },
+  ): void {
+    const style = styleOf(drawing);
+    const { left, right, lines } = fibGeometry(drawing, screen, this.layer, size.width);
+    const width = Math.max(right - left, 1);
+
+    ctx.save();
+
+    // Each band takes the colour of the level that closes it from below, which
+    // is how TradingView tints them: walking down the swing, colour by colour.
+    if (style.showFill) {
+      for (let i = 0; i < lines.length - 1; i++) {
+        const top = lines[i];
+        const bottom = lines[i + 1];
+        ctx.fillStyle = withAlpha(bottom.color, style.fillOpacity);
+        ctx.fillRect(left, top.y, width, bottom.y - top.y);
+      }
+    }
+
+    ctx.lineWidth = style.levelsWidth;
+    ctx.setLineDash(dashPattern(style.levelsDash, style.levelsWidth));
+    for (const line of lines) {
+      ctx.strokeStyle = line.color;
+      // Half-pixel snap so a 1px level is a crisp hairline, not a grey smear.
+      const y = Math.round(line.y) + (style.levelsWidth % 2 ? 0.5 : 0);
+      this.line(ctx, { x: left, y }, { x: right, y });
+    }
+
+    if (style.showTrendLine) {
+      ctx.strokeStyle = style.line;
+      ctx.lineWidth = style.lineWidth;
+      ctx.setLineDash(dashPattern(style.trendDash, style.lineWidth));
+      this.line(ctx, screen[0], screen[1]);
+    }
+    ctx.setLineDash([]);
+
+    if (style.showLevelLabels || style.showPrices) {
+      ctx.font = `${style.fontSize}px ${FONT_STACK}`;
+      const gap = 6;
+      for (const line of lines) {
+        const parts: string[] = [];
+        if (style.showLevelLabels) {
+          parts.push(
+            style.levelFormat === "percent"
+              ? `${(line.level.value * 100).toFixed(2)}%`
+              : String(line.level.value),
+          );
+        }
+        if (style.showPrices) {
+          const price = line.price.toFixed(5);
+          parts.push(style.showLevelLabels ? `(${price})` : price);
+        }
+        const label = parts.join(" ");
+
+        let x: number;
+        if (style.labelX === "left") {
+          // Outside the levels, unless they run off the edge of the pane.
+          ctx.textAlign = left <= gap ? "left" : "right";
+          x = left <= gap ? left + gap : left - gap;
+        } else if (style.labelX === "center") {
+          ctx.textAlign = "center";
+          x = left + width / 2;
+        } else {
+          ctx.textAlign = right >= size.width - gap ? "right" : "left";
+          x = right >= size.width - gap ? right - gap : right + gap;
+        }
+
+        const offset = style.fontSize * 0.5 + 3;
+        const y =
+          style.labelY === "top" ? line.y - offset : style.labelY === "bottom" ? line.y + offset : line.y;
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = line.color;
+        ctx.fillText(label, x, y);
+      }
+      ctx.textAlign = "left";
     }
 
     ctx.restore();
@@ -887,6 +1293,20 @@ function entryAnchorPrice(drawing: Drawing): number {
 }
 
 /** A rounded chip behind label text, so it survives a busy candle field. */
+/** An open arrowhead at `tip`, pointing away from `from`. */
+function arrowHead(ctx: CanvasRenderingContext2D, from: Screen, tip: Screen, width: number): void {
+  const length = Math.hypot(tip.x - from.x, tip.y - from.y);
+  if (length < 1) return;
+  const angle = Math.atan2(tip.y - from.y, tip.x - from.x);
+  const size = 7 + width * 2;
+  const spread = Math.PI / 7;
+  ctx.beginPath();
+  ctx.moveTo(tip.x - size * Math.cos(angle - spread), tip.y - size * Math.sin(angle - spread));
+  ctx.lineTo(tip.x, tip.y);
+  ctx.lineTo(tip.x - size * Math.cos(angle + spread), tip.y - size * Math.sin(angle + spread));
+  ctx.stroke();
+}
+
 function pill(
   ctx: CanvasRenderingContext2D,
   text: string | string[],

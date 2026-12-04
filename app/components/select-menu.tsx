@@ -18,6 +18,7 @@ export function SelectMenu<T extends string | number | null>({
   placement = "down",
   align = "left",
   compact = false,
+  placeholder,
 }: {
   label: string;
   value: T;
@@ -37,6 +38,8 @@ export function SelectMenu<T extends string | number | null>({
    * The default size is what the journal's filters use and stays untouched.
    */
   compact?: boolean;
+  /** Shown while `value` matches no option — `–` for "nothing picked yet". */
+  placeholder?: string;
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -74,7 +77,7 @@ export function SelectMenu<T extends string | number | null>({
         }`}
       >
         {icon}
-        {current?.label ?? label}
+        {current?.label ?? placeholder ?? label}
         <svg
           width="16"
           height="16"

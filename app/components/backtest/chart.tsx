@@ -75,7 +75,20 @@ type Props = {
 /** What the pointer is currently in the middle of doing. */
 type Gesture =
   | { mode: "idle" }
-  | { mode: "creating"; draft: Drawing; origin: Screen }
+  | {
+      mode: "creating";
+      draft: Drawing;
+      origin: Screen;
+      /**
+       * Set once the first click of a two-click placement has landed: the far
+       * end now follows the pointer with no button held, and the next click
+       * fixes it. Only the volume profile places this way — its range usually
+       * spans whole sessions, which is a long way to hold a button down.
+       */
+      awaitingEnd?: boolean;
+      /** The second click has landed; commit on its release, whatever its size. */
+      final?: boolean;
+    }
   | {
       mode: "moving";
       id: string;
@@ -116,6 +129,14 @@ export function Chart({
   const didFitRef = useRef(false);
   /** Pointer position while a handle is being dragged, for the guide lines. */
   const guideRef = useRef<Screen | null>(null);
+  /**
+   * Commits the path being placed, or drops it if it has under two points.
+   * Set by the pointer effect; the keyboard effect calls it for Enter / Escape.
+   */
+  const finishPathRef = useRef<() => boolean>(() => false);
+  /** When the last path was finished, so its closing double-click does not
+   *  also open the settings of the path it just created. */
+  const pathDoneAtRef = useRef(0);
   /** The drawing lit up under the cursor, so a mode switch knows to clear it. */
   const hoveredRef = useRef<string | null>(null);
   /** Live theme for the mount-time effect, which binds only once. */
@@ -527,6 +548,10 @@ export function Chart({
 
       if (latest.current.activeTool) {
         setCapturing(true, "crosshair");
+        // The overlay now owns the pointer, so the chart's crosshair — and its
+        // day-and-time chip — has gone. The layer stands in for both.
+        guideRef.current = toScreen(event);
+        sync(null);
         return;
       }
 
@@ -546,6 +571,28 @@ export function Chart({
       sync(null, hoveredRef.current);
     };
 
+    const finishPath = (): boolean => {
+      const gesture = gestureRef.current;
+      if (gesture.mode !== "creating" || gesture.draft.kind !== "path") return false;
+
+      // The last point is the leg still following the pointer, not a click.
+      const points = gesture.draft.points.slice(0, -1);
+      gestureRef.current = { mode: "idle" };
+      guideRef.current = null;
+      pathDoneAtRef.current = performance.now();
+
+      if (points.length >= 2) {
+        const committed = { ...gesture.draft, points };
+        callbacks.current.onDrawingsChange([...latest.current.drawings, committed]);
+        callbacks.current.onSelect(committed.id);
+      }
+      callbacks.current.onToolUsed();
+      setCapturing(false, "default");
+      sync(null);
+      return true;
+    };
+    finishPathRef.current = finishPath;
+
     const down = (event: PointerEvent) => {
       const anchor = toAnchor(event);
       const layer = layerRef.current;
@@ -553,6 +600,38 @@ export function Chart({
       if (!anchor || !layer || !point) return;
 
       const tool = latest.current.activeTool;
+      const pending = gestureRef.current;
+
+      // A path being placed: each click fixes a point and starts the next leg.
+      // A double-click, or a click back on the last point, finishes it.
+      if (pending.mode === "creating" && pending.awaitingEnd && pending.draft.kind === "path") {
+        const fixed = pending.draft.points.slice(0, -1);
+        const lastFixed = layer.toScreen(fixed[fixed.length - 1]);
+        const onLast = lastFixed !== null && Math.hypot(point.x - lastFixed.x, point.y - lastFixed.y) < 5;
+        if (event.detail >= 2 || onLast) {
+          finishPath();
+          return;
+        }
+        const draft = { ...pending.draft, points: [...fixed, anchor, anchor] };
+        gestureRef.current = { ...pending, draft };
+        guideRef.current = point;
+        sync(draft);
+        return;
+      }
+
+      // The second click of a two-click placement: fix the far end here and
+      // commit when the button comes back up.
+      if (pending.mode === "creating" && pending.awaitingEnd) {
+        const draft = {
+          ...pending.draft,
+          points: seedAnchors(pending.draft.kind, pending.draft.points[0], anchor, defaultRisk()),
+        };
+        gestureRef.current = { mode: "creating", draft, origin: pending.origin, final: true };
+        overlay.setPointerCapture(event.pointerId);
+        guideRef.current = point;
+        sync(draft);
+        return;
+      }
 
       if (tool) {
         const preset = TOOL_DEFAULTS[tool];
@@ -566,6 +645,7 @@ export function Chart({
         };
         gestureRef.current = { mode: "creating", draft, origin: point };
         overlay.setPointerCapture(event.pointerId);
+        guideRef.current = point;
         sync(draft);
         return;
       }
@@ -606,6 +686,17 @@ export function Chart({
       const point = toScreen(event);
       if (!anchor) return;
 
+      if (gesture.mode === "creating" && gesture.draft.kind === "path") {
+        const draft = {
+          ...gesture.draft,
+          points: [...gesture.draft.points.slice(0, -1), anchor],
+        };
+        gestureRef.current = { ...gesture, draft };
+        guideRef.current = point;
+        sync(draft);
+        return;
+      }
+
       if (gesture.mode === "creating") {
         const start = gesture.draft.points[0];
         // Shift pins a trend line to the nearest quarter turn — a level or a
@@ -622,7 +713,8 @@ export function Chart({
           ...gesture.draft,
           points: seedAnchors(gesture.draft.kind, start, end, defaultRisk()),
         };
-        gestureRef.current = { mode: "creating", draft, origin: gesture.origin };
+        gestureRef.current = { ...gesture, draft };
+        guideRef.current = point;
         sync(draft);
         return;
       }
@@ -701,10 +793,59 @@ export function Chart({
 
     const up = (event: PointerEvent) => {
       const gesture = gestureRef.current;
-      gestureRef.current = { mode: "idle" };
-
-      guideRef.current = null;
       if (overlay.hasPointerCapture(event.pointerId)) overlay.releasePointerCapture(event.pointerId);
+
+      // The pointerup that follows a pointercancel, or a stray release while
+      // the far end is still being chosen, changes nothing.
+      if (gesture.mode === "creating" && gesture.awaitingEnd) return;
+
+      // A path never commits on a release: the first click (or drag) fixes
+      // its opening leg, and it stays open for more points until finished.
+      if (gesture.mode === "creating" && gesture.draft.kind === "path") {
+        const released = toScreen(event);
+        const dragged =
+          released !== null &&
+          Math.hypot(released.x - gesture.origin.x, released.y - gesture.origin.y) >= 4;
+        const points = gesture.draft.points;
+        const draft = dragged
+          ? { ...gesture.draft, points: [...points, points[points.length - 1]] }
+          : gesture.draft;
+        gestureRef.current = { ...gesture, draft, awaitingEnd: true };
+        guideRef.current = released;
+        sync(draft);
+        return;
+      }
+
+      if (gesture.mode === "creating") {
+        const draft = gesture.draft;
+        const [first] = draft.points;
+        const last = draft.points[draft.points.length - 1];
+
+        // A profile clicked rather than dragged waits for its "to" click, so
+        // Asia open to New York open is two clicks — not a drag across half a
+        // day, and not a default-width box that then has to be stretched.
+        //
+        // A fib works the same way: a bare press used to commit a default-size
+        // swing that then had to be dragged again. Now a press-drag-release
+        // places it in one motion, and a click waits for the second point.
+        const released = toScreen(event);
+        const fibClicked =
+          draft.kind === "fib-retracement" &&
+          (!released ||
+            Math.hypot(released.x - gesture.origin.x, released.y - gesture.origin.y) < 4);
+        if (
+          !gesture.final &&
+          ((draft.kind === "volume-profile" && first.time === last.time) || fibClicked)
+        ) {
+          gestureRef.current = { ...gesture, awaitingEnd: true };
+          guideRef.current = toScreen(event);
+          sync(draft);
+          return;
+        }
+      }
+
+      gestureRef.current = { mode: "idle" };
+      guideRef.current = null;
 
       if (gesture.mode === "creating") {
         const draft = gesture.draft;
@@ -771,6 +912,8 @@ export function Chart({
     };
 
     const doubleClick = (event: MouseEvent) => {
+      // The double-click that finished a path is not a request to edit it.
+      if (performance.now() - pathDoneAtRef.current < 500) return;
       const layer = layerRef.current;
       const host_ = hostRef.current;
       if (!layer || !host_) return;
@@ -816,6 +959,14 @@ export function Chart({
       );
     };
 
+    /** The stand-in crosshair goes when the pointer leaves, as the real one does. */
+    const leave = () => {
+      if (gestureRef.current.mode !== "idle" || guideRef.current === null) return;
+      guideRef.current = null;
+      sync(null, hoveredRef.current);
+    };
+
+    overlay.addEventListener("pointerleave", leave);
     overlay.addEventListener("wheel", forwardWheel, { passive: false });
     host.addEventListener("pointermove", hover);
     host.addEventListener("click", clickAway);
@@ -827,6 +978,7 @@ export function Chart({
     overlay.addEventListener("pointercancel", up);
 
     return () => {
+      overlay.removeEventListener("pointerleave", leave);
       overlay.removeEventListener("wheel", forwardWheel);
       host.removeEventListener("pointermove", hover);
       host.removeEventListener("click", clickAway);
@@ -845,6 +997,15 @@ export function Chart({
     const overlay = overlayRef.current;
     const host = hostRef.current;
 
+    // Switching tools — or switching this one off — between the two clicks of
+    // a profile abandons it, or it would commit on whatever is clicked next.
+    const pending = gestureRef.current;
+    if (pending.mode === "creating" && pending.awaitingEnd && activeTool !== pending.draft.kind) {
+      gestureRef.current = { mode: "idle" };
+      guideRef.current = null;
+      sync(null);
+    }
+
     // The pane's own cursor, which is what shows while the overlay is
     // transparent: that is every moment except a live gesture or a hover over
     // a grabbable shape.
@@ -857,6 +1018,11 @@ export function Chart({
     } else if (gestureRef.current.mode === "idle") {
       overlay.style.pointerEvents = "none";
       overlay.style.cursor = "default";
+      // The chart's own crosshair takes over again; the stand-in must go.
+      if (guideRef.current !== null) {
+        guideRef.current = null;
+        sync(null, hoveredRef.current);
+      }
       // Leaving arrow mode with a shape lit up would strand the highlight.
       if (hoveredRef.current !== null) {
         hoveredRef.current = null;
@@ -871,7 +1037,19 @@ export function Chart({
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
 
+      // Enter — or Escape — finishes a path with the points placed so far.
+      if ((event.key === "Enter" || event.key === "Escape") && finishPathRef.current()) {
+        event.preventDefault();
+        return;
+      }
+
       if (event.key === "Escape") {
+        // Escape abandons a half-placed shape as well as disarming the tool.
+        if (gestureRef.current.mode === "creating") {
+          gestureRef.current = { mode: "idle" };
+          guideRef.current = null;
+          sync(null);
+        }
         callbacks.current.onToolUsed();
         callbacks.current.onSelect(null);
         return;
@@ -888,7 +1066,7 @@ export function Chart({
 
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  },[sync]);
 
   return (
     <div className="relative h-full w-full">
@@ -958,6 +1136,8 @@ function cursorFor(hit: Hit | null, edges: boolean): string {
   // slide is worth more than which mode you are in.
   if (position && (hit.anchor === 3 || hit.anchor === 4)) return "ew-resize";
   if (position && (hit.anchor === 1 || hit.anchor === 2)) return "ns-resize";
+  // A profile's grips only move the range's ends in time.
+  if (hit.drawing.kind === "volume-profile" && hit.anchor !== null) return "ew-resize";
 
   if (edges) return "default";
   if (hit.anchor === null) return "move";

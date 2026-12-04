@@ -5,12 +5,12 @@ import { createPortal } from "react-dom";
 
 import { addScreenshots, deleteTrade, removeScreenshot, updateTrade } from "@/app/actions";
 import { EMPTY_FORM_STATE } from "@/lib/form-state";
+import { RISK_PERCENTS, formatSignedMoney } from "@/lib/stats";
 import {
   BIASES,
   DIRECTIONS,
   MAX_SCREENSHOTS_PER_TRADE,
-  RESULTS,
-  SETUPS,
+  SESSION_SETUPS,
   dayNameOf,
   formatTradeDate,
   monthBounds,
@@ -26,7 +26,6 @@ import {
   BiasBadge,
   biasLabel,
   DirectionBadge,
-  ResultBadge,
   SETUP_STYLES,
   SetupChip,
   fieldBad,
@@ -54,7 +53,30 @@ export type Draft = {
   ratio: string;
   /** Charts picked for the row but not uploaded yet, won or lost. */
   screenshots: File[];
+  /** `"1"`, `"0.5"` … or `""` when the row has no risk recorded. */
+  riskPercent: string;
+  /** Money, as typed — `"-50"`, `"92.4"` — or `""` for none. */
+  pnl: string;
 };
+
+const RISK_OPTIONS = RISK_PERCENTS.map(String);
+
+/** The Risk and PnL fields of a row, as the server action reads them. */
+export function appendRiskPnl(data: FormData, draft: Pick<Draft, "riskPercent" | "pnl">) {
+  data.set("risk_percent", draft.riskPercent);
+  data.set("pnl", draft.pnl.trim());
+}
+
+function PnlText({ pnl }: { pnl: number | null }) {
+  if (pnl === null) return <span className="text-gray-300 dark:text-gray-600">—</span>;
+  const tone =
+    pnl > 0
+      ? "text-success-600 dark:text-success-500"
+      : pnl < 0
+        ? "text-error-600 dark:text-error-400"
+        : "text-gray-500 dark:text-gray-400";
+  return <span className={`tnum font-medium ${tone}`}>{formatSignedMoney(pnl)}</span>;
+}
 
 const TH =
   "whitespace-nowrap px-4 py-3 text-left text-theme-xs font-medium uppercase tracking-[0.06em] text-gray-500 dark:text-gray-400";
@@ -294,7 +316,7 @@ function SetupPicker({
               {/* Pills that wrap: grey until picked, then their own colour with
                   a × to drop them again. */}
               <div className="flex flex-wrap gap-2">
-                {SETUPS.map((setup) => {
+                {SESSION_SETUPS.map((setup) => {
                   const checked = value.includes(setup);
                   return (
                     <button
@@ -358,6 +380,15 @@ export function Thumb({ url, label, onClick }: { url: string; label: string; onC
 
 export const biasTone = (option: Bias) => (option === "BULLISH" ? fieldGood : fieldBad);
 export const directionTone = (option: Direction) => (option === "LONG" ? fieldGood : fieldBad);
+/** Green for a win, red for a loss, as soon as the number is typed. */
+function pnlInputTone(text: string): string {
+  const value = Number(text);
+  if (text.trim() === "" || !Number.isFinite(value) || value === 0) return "";
+  return value > 0
+    ? "font-semibold text-success-600 dark:text-success-500"
+    : "font-semibold text-error-600 dark:text-error-400";
+}
+
 export const resultTone = (option: TradeResult) =>
   option === "WIN" ? fieldGood : option === "LOSE" ? fieldBad : fieldMuted;
 
@@ -447,11 +478,25 @@ function DraftCells({
       </td>
       <td className={`${TD_TIGHT} cell-rule`} onKeyDown={onKeyDown}>
         <SelectCell
-          label="Result"
-          value={draft.result}
-          options={RESULTS}
-          onChange={(result) => onChange({ ...draft, result })}
-          tone={resultTone}
+          label="Risk"
+          value={draft.riskPercent}
+          options={RISK_OPTIONS}
+          onChange={(riskPercent) => onChange({ ...draft, riskPercent })}
+          format={(option) => `${option}%`}
+          minWidth="min-w-[4.75rem]"
+        />
+      </td>
+      <td className={`${TD_TIGHT} cell-rule`} onKeyDown={onKeyDown}>
+        <input
+          type="number"
+          step="0.01"
+          inputMode="decimal"
+          aria-label="PnL"
+          placeholder="—"
+          value={draft.pnl}
+          onChange={(event) => onChange({ ...draft, pnl: event.target.value })}
+          title="Positive is a win, negative a loss"
+          className={`${fieldClass} tnum h-9 min-w-[5.5rem] ${pnlInputTone(draft.pnl)}`}
         />
       </td>
       <td className={`${TD} cell-rule`}>
@@ -464,7 +509,7 @@ function DraftCells({
       <td className={TD}>
         <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
-        {draft.result ? (
+        {draft.pnl.trim() !== "" || draft.result ? (
           <span className="flex flex-col gap-1.5">
             {existing.length > 0 ? (
               <span className="flex flex-wrap gap-1.5">
@@ -575,6 +620,8 @@ export function TradeSheet({
       remarks: trade.remarks ?? "",
       ratio: trade.ratio,
       screenshots: [],
+      riskPercent: trade.riskPercent === null ? "" : String(trade.riskPercent),
+      pnl: trade.pnl === null ? "" : String(trade.pnl),
     };
   }
 
@@ -591,6 +638,7 @@ export function TradeSheet({
     data.set("ratio", editDraft.ratio);
     data.set("result", editDraft.result);
     data.set("remarks", editDraft.remarks);
+    appendRiskPnl(data, editDraft);
     for (const setup of editDraft.setups) data.append("setups", setup);
     for (const file of editDraft.screenshots) data.append("screenshot", file);
 
@@ -659,15 +707,16 @@ export function TradeSheet({
           `overflow-x-auto` already clips the other axis, so this is all the
           clipping the table needs — and none of it reaches the footer. */}
       <div className="overflow-x-auto rounded-t-2xl">
-        <table className="w-full min-w-[76rem] border-collapse">
+        <table className="w-full min-w-[80rem] border-collapse">
           {/* Setup and Chart wrap their chips and thumbnails onto more lines
               rather than widening; Remarks takes whatever is left over. */}
           <colgroup>
             <col className="w-[10rem]" />
             <col className="w-[6.75rem]" />
             <col className="w-[8.5rem]" />
-            <col className="w-[24rem]" />
-            <col className="w-[6.75rem]" />
+            <col className="w-[20rem]" />
+            <col className="w-[6.5rem]" />
+            <col className="w-[7.5rem]" />
             <col className="min-w-[15rem]" />
             <col className="w-[13rem]" />
           </colgroup>
@@ -678,7 +727,8 @@ export function TradeSheet({
               <th className={`${TH_TIGHT} cell-rule`}>Bias</th>
               <th className={`${TH_TIGHT} cell-rule`}>Direction</th>
               <th className={`${TH} cell-rule`}>Setup</th>
-              <th className={`${TH_TIGHT} cell-rule`}>Results</th>
+              <th className={`${TH_TIGHT} cell-rule`}>Risk</th>
+              <th className={`${TH_TIGHT} cell-rule`}>PnL</th>
               <th className={`${TH} cell-rule`}>Remarks</th>
               <th className={TH}>Chart</th>
             </tr>
@@ -799,8 +849,15 @@ export function TradeSheet({
                       <span className="text-gray-300 dark:text-gray-600">—</span>
                     )}
                   </td>
+                  <td className={`${TD_TIGHT} cell-rule tnum text-gray-700 dark:text-gray-300`}>
+                    {trade.riskPercent === null ? (
+                      <span className="text-gray-300 dark:text-gray-600">—</span>
+                    ) : (
+                      `${trade.riskPercent}%`
+                    )}
+                  </td>
                   <td className={`${TD_TIGHT} cell-rule`}>
-                    <ResultBadge result={trade.result} />
+                    <PnlText pnl={trade.pnl} />
                   </td>
                   <td
                     className={`${TD} cell-rule whitespace-pre-line break-words text-gray-600 dark:text-gray-400`}

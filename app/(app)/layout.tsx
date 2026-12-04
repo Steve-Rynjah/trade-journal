@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import type { ReactNode } from "react";
 
+import { listSessions } from "@/app/backtest-actions";
 import { AppShell } from "@/app/components/shell/app-shell";
 import { currentUser } from "@/lib/auth";
 import { loadTrades } from "@/lib/page-data";
@@ -26,9 +27,11 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   // Read here rather than in each page: the layout is preserved across
   // navigation, so moving between the tabs costs no server round trip.
   const result = await loadTrades();
+  // The sessions decide which versions exist at all — see `availableVersions`.
+  const sessions = user ? await listSessions() : null;
 
   return (
-    <AppShell result={result} email={user?.email}>
+    <AppShell result={result} sessions={sessions?.ok ? sessions.sessions : []} email={user?.email}>
       {children}
     </AppShell>
   );

@@ -1,5 +1,5 @@
 /**
- * Downloads EURUSD 5-minute candles from Dukascopy and packs them into the
+ * Downloads EURUSD 1-minute candles from Dukascopy and packs them into the
  * binary file the Backtest tab reads.
  *
  * Dukascopy is a bulk file feed, not a quote API: no account, no key, no rate
@@ -9,9 +9,17 @@
  *
  *   node scripts/ingest-eurusd.mjs [fromISO] [toISO]
  *   node scripts/ingest-eurusd.mjs 2025-01-01 2026-08-27
+ *
+ * Candles already in the file from before `fromISO` are kept, so extending the
+ * data is just the new range — `node scripts/ingest-eurusd.mjs 2026-08-26
+ * 2026-12-01` — rather than re-downloading years Dukascopy already sent.
+ * Anything at or after `fromISO` is replaced by what was fetched.
+ *
+ * EURUSD_OUT=/some/path writes somewhere else — for building a long range in
+ * pieces without the app picking up a half-finished file.
  */
 import { getHistoricalRates } from "dukascopy-node";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -25,30 +33,60 @@ export const BAR_BYTES = 24;
 export const POINT_SCALE = 100_000;
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const OUT = resolve(root, "public/data/eurusd_m5.bin");
+/**
+ * One-minute bars: the finest step the replay can take. Every higher timeframe,
+ * 5m included, is folded up from these in the browser.
+ */
+const OUT = process.env.EURUSD_OUT
+  ? resolve(process.env.EURUSD_OUT)
+  : resolve(root, "public/data/eurusd_m1.bin");
 
 const from = new Date(process.argv[2] ?? "2025-01-01");
 const to = new Date(process.argv[3] ?? new Date());
 
-console.log(`EURUSD m5  ${from.toISOString().slice(0, 10)} -> ${to.toISOString().slice(0, 10)}`);
+console.log(`EURUSD m1  ${from.toISOString().slice(0, 10)} -> ${to.toISOString().slice(0, 10)}`);
 
 const started = Date.now();
 const bars = await getHistoricalRates({
   instrument: "eurusd",
   dates: { from, to },
-  timeframe: "m5",
+  timeframe: "m1",
   format: "json",
   // Bid, not mid: it is the side a long exits on, so levels drawn here line up
   // with what a real fill would have been.
   priceType: "bid",
+  // Small, spaced batches with retries. The datafeed answers a burst of
+  // requests with 429s; failing loudly beats a silent hole in the data.
+  batchSize: 1,
+  pauseBetweenBatchesMs: 1500,
+  retryCount: 10,
+  pauseBetweenRetriesMs: 10000,
+  failAfterRetryCount: true,
 });
 
 if (bars.length === 0) throw new Error("Dukascopy returned no candles for that range");
 
-const buf = Buffer.alloc(bars.length * BAR_BYTES);
+// Keep what the file already holds before `from`, decoded back into the same
+// shape the fetch returns so one writer handles both.
+const kept = [];
+if (existsSync(OUT)) {
+  const old = readFileSync(OUT);
+  for (let offset = 0; offset + BAR_BYTES <= old.length; offset += BAR_BYTES) {
+    const timestamp = old.readInt32LE(offset) * 1000;
+    if (timestamp >= bars[0].timestamp) break;
+    const [open, high, low, close] = [0, 1, 2, 3].map(
+      (slot) => old.readInt32LE(offset + 4 + slot * 4) / POINT_SCALE,
+    );
+    kept.push({ timestamp, open, high, low, close, volume: old.readFloatLE(offset + 20) });
+  }
+  if (kept.length > 0) console.log(`keeping ${kept.length.toLocaleString()} candles already on disk`);
+}
+const all = kept.concat(bars);
+
+const buf = Buffer.alloc(all.length * BAR_BYTES);
 let previous = 0;
 
-bars.forEach((bar, i) => {
+all.forEach((bar, i) => {
   // Guard the two things that would corrupt a replay silently rather than
   // loudly: bars arriving out of order, and a price that does not survive the
   // integer round trip.
@@ -75,7 +113,8 @@ mkdirSync(dirname(OUT), { recursive: true });
 writeFileSync(OUT, buf);
 
 const seconds = ((Date.now() - started) / 1000).toFixed(1);
-console.log(`${bars.length.toLocaleString()} candles -> ${(buf.length / 1048576).toFixed(2)} MB in ${seconds}s`);
-console.log(`first ${new Date(bars[0].timestamp).toISOString()}`);
-console.log(`last  ${new Date(bars.at(-1).timestamp).toISOString()}`);
+console.log(`fetched ${bars.length.toLocaleString()} candles in ${seconds}s`);
+console.log(`${all.length.toLocaleString()} candles -> ${(buf.length / 1048576).toFixed(2)} MB`);
+console.log(`first ${new Date(all[0].timestamp).toISOString()}`);
+console.log(`last  ${new Date(all.at(-1).timestamp).toISOString()}`);
 console.log(OUT);

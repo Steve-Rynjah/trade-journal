@@ -20,7 +20,12 @@ export const SETUPS = [
   "Support >> Resistance",
   "Resistance >> Support",
   "Asia N-Pattern",
+  "London Open",
+  "NY Open",
 ] as const;
+
+/** The two session opens a replayed trade is tagged with from the trade panel. */
+export const SESSION_SETUPS = ["London Open", "NY Open"] as const satisfies readonly Setup[];
 
 /** At most this many charts per trade — enough for HTF context plus entry. */
 export const MAX_SCREENSHOTS_PER_TRADE = 6;
@@ -58,6 +63,12 @@ export type Trade = {
   remarks: string | null;
   /** Object paths in the screenshots bucket, oldest first. */
   screenshotPaths: string[];
+  /** Percent of the account risked. Set by the backtest trade panel; optional by hand. */
+  riskPercent: number | null;
+  /** Money made or lost, in account currency. Null on rows that never had one. */
+  pnl: number | null;
+  /** The backtest session's account it was sized off. Null when typed by hand. */
+  accountSize: number | null;
   createdAt: string;
 };
 
@@ -77,10 +88,28 @@ export type TradeRow = {
   setups: string[] | null;
   remarks: string | null;
   screenshot_paths: string[] | null;
+  risk_percent?: number | string | null;
+  pnl?: number | string | null;
+  account_size?: number | string | null;
   created_at: string;
 };
 
+/** Postgres numerics arrive as strings; anything unreadable becomes null. */
+function numberOrNull(value: number | string | null | undefined): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/** Win, lose or break even, read off the money: the sign of the PnL is the result. */
+export function resultFromPnl(pnl: number): TradeResult {
+  if (pnl > 0) return "WIN";
+  if (pnl < 0) return "LOSE";
+  return "BE";
+}
+
 export function rowToTrade(row: TradeRow): Trade {
+  const pnl = numberOrNull(row.pnl);
   return {
     id: row.id,
     tradeDate: row.trade_date,
@@ -88,10 +117,15 @@ export function rowToTrade(row: TradeRow): Trade {
     bias: row.bias,
     direction: row.direction,
     ratio: row.ratio ?? DEFAULT_RATIO,
-    result: row.result,
+    // A row with a PnL is judged by it, so the two can never disagree; only
+    // rows from before PnL existed fall back to the result they were saved with.
+    result: pnl === null ? row.result : resultFromPnl(pnl),
     setups: sortSetups(row.setups ?? []),
     remarks: row.remarks,
     screenshotPaths: row.screenshot_paths ?? [],
+    riskPercent: numberOrNull(row.risk_percent),
+    pnl,
+    accountSize: numberOrNull(row.account_size),
     createdAt: row.created_at,
   };
 }

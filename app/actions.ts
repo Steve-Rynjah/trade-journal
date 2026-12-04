@@ -6,7 +6,7 @@ import { currentUser, type SessionUser } from "@/lib/auth";
 import type { FormState } from "@/lib/form-state";
 import { createClient } from "@/lib/supabase/server";
 import { SCREENSHOT_BUCKET } from "@/lib/supabase/config";
-import { MAX_SHEET_VERSIONS, FIRST_VERSION } from "@/lib/stats";
+import { ACCOUNT_SIZES, MAX_SHEET_VERSIONS, FIRST_VERSION, RISK_PERCENTS } from "@/lib/stats";
 import {
   BIASES,
   DIRECTIONS,
@@ -16,6 +16,7 @@ import {
   SETUPS,
   isValidDate,
   isWeekday,
+  resultFromPnl,
   sortSetups,
   type Bias,
   type Direction,
@@ -37,6 +38,10 @@ type ParsedTrade = {
   result: TradeResult;
   setups: Setup[];
   remarks: string | null;
+  risk_percent: number | null;
+  pnl: number | null;
+  /** Only present when the form sent one, so editing a row never clears it. */
+  account_size?: number;
 };
 
 function parseTrade(formData: FormData): {
@@ -53,6 +58,11 @@ function parseTrade(formData: FormData): {
   const ratio = String(formData.get("ratio") ?? "").trim();
   const remarks = String(formData.get("remarks") ?? "").trim();
   const setups = formData.getAll("setups").map(String);
+  // Both optional: blank on a row typed by hand, filled in by the trade panel.
+  const riskText = String(formData.get("risk_percent") ?? "").trim();
+  const pnlText = String(formData.get("pnl") ?? "").trim();
+  const riskPercent = riskText === "" ? null : Number(riskText);
+  const pnl = pnlText === "" ? null : Number(pnlText);
 
   if (!isValidDate(tradeDate)) {
     fieldErrors.trade_date = "Pick a date.";
@@ -64,9 +74,6 @@ function parseTrade(formData: FormData): {
   if (!DIRECTIONS.includes(direction as Direction)) {
     fieldErrors.direction = "Choose a direction.";
   }
-  if (!RESULTS.includes(result as TradeResult)) {
-    fieldErrors.result = "Choose a result.";
-  }
 
   if (setups.some((setup) => !SETUPS.includes(setup as Setup))) {
     fieldErrors.setups = "Pick setups from the list.";
@@ -74,6 +81,32 @@ function parseTrade(formData: FormData): {
 
   if (!Number.isInteger(version) || version < FIRST_VERSION || version > MAX_SHEET_VERSIONS) {
     fieldErrors.version = "Pick a sheet.";
+  }
+
+  if (riskPercent !== null && !(RISK_PERCENTS as readonly number[]).includes(riskPercent)) {
+    fieldErrors.risk_percent = "Risk must be 0.5%, 1%, 1.5% or 2%.";
+  }
+  if (pnl !== null && (!Number.isFinite(pnl) || Math.abs(pnl) >= 1e10)) {
+    fieldErrors.pnl = "PnL must be a number.";
+  }
+  // There is no Result to pick: the PnL's sign is the result. Only an old row
+  // saved before PnL existed may still carry one without a PnL.
+  const outcome: TradeResult | null =
+    pnl !== null && Number.isFinite(pnl)
+      ? resultFromPnl(pnl)
+      : RESULTS.includes(result as TradeResult)
+        ? (result as TradeResult)
+        : null;
+  if (outcome === null && !fieldErrors.pnl) {
+    fieldErrors.pnl = "Enter the PnL — positive is a win, negative a loss.";
+  }
+
+  const accountText = formData.has("account_size")
+    ? String(formData.get("account_size") ?? "").trim()
+    : "";
+  const accountSize = accountText === "" ? null : Number(accountText);
+  if (accountSize !== null && !(ACCOUNT_SIZES as readonly number[]).includes(accountSize)) {
+    fieldErrors.account_size = "Account size must be $5K, $10K, $25K, $50K or $100K.";
   }
 
   if (ratio === "") {
@@ -91,9 +124,12 @@ function parseTrade(formData: FormData): {
       bias: bias as Bias,
       direction: direction as Direction,
       ratio,
-      result: result as TradeResult,
+      result: outcome as TradeResult,
       setups: sortSetups(setups),
       remarks: remarks === "" ? null : remarks,
+      risk_percent: riskPercent,
+      pnl: pnl === null ? null : Math.round(pnl * 100) / 100,
+      ...(accountSize === null ? {} : { account_size: accountSize }),
     },
   };
 }

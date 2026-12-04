@@ -336,19 +336,19 @@ function insideWindow(minutes: number, w: { start: number; end: number; wraps: b
 }
 
 /**
- * How far ahead "skip to the next session" will look, in 5-minute bars.
+ * How far ahead "skip to the next session" will look, in base (1-minute) bars.
  *
  * Eight days. The longest gap between two same-name sessions is a weekend, so
  * anything further out means the data has run out rather than that the search
  * needs more room — and without a cap this walks the rest of the array every
  * time the replay nears the end.
  */
-const SKIP_SEARCH_BARS = (8 * 24 * 60) / 5;
+const SKIP_SEARCH_BARS = 8 * 24 * 60;
 
 /**
  * Index of the candle that opens the next `config` session after `fromIndex`.
  *
- * Takes the *5-minute base array*, because that is what the replay cursor
+ * Takes the *1-minute base array*, because that is what the replay cursor
  * indexes. Walks the candles rather than computing the next start time and
  * seeking to it: a nominal start can land in the middle of a weekend, and
  * seeking to it would drop the replay on Sunday's open instead of on the
@@ -709,4 +709,43 @@ export function saveSessionSettings(settings: SessionSettings): void {
   } catch {
     // A preference that cannot be stored is not worth failing a render over.
   }
+}
+
+/**
+ * The session whose close a skip stops at, instead of the requested session's
+ * open. The gap between them — Asia's close to London's open, London's close to
+ * New York's — is tradeable, and landing on the open skipped straight over it.
+ */
+export const SKIP_STOPS_AT_CLOSE_OF: Record<SessionKey, SessionKey | null> = {
+  asian: null,
+  london: "asian",
+  newYork: "london",
+};
+
+/**
+ * The last candle of the `previous` session before the open at `openIndex`.
+ *
+ * Walks back from the open across the gap until it is inside `previous`
+ * again. Null when that close is not after `fromIndex` — the replay is already
+ * in the gap, so there is nothing before the open left to show — or when the
+ * two sessions overlap and there is no gap at all.
+ */
+export function sessionCloseBefore(
+  base: Candle[],
+  openIndex: number,
+  fromIndex: number,
+  previous: SessionConfig,
+): number | null {
+  const w = windowOf(previous);
+  const inside = (i: number) =>
+    insideWindow(estParts(base[i].time, previous.followsDst).minutes, w);
+
+  // The open itself sitting inside `previous` means they overlap.
+  if (inside(openIndex)) return null;
+
+  const floor = Math.max(fromIndex + 1, openIndex - SKIP_SEARCH_BARS);
+  for (let i = openIndex - 1; i >= floor; i--) {
+    if (inside(i)) return i;
+  }
+  return null;
 }

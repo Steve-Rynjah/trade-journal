@@ -44,6 +44,24 @@ const PRESET_FIELDS = [
   "fontSize",
   "bold",
   "italic",
+  // A fib's levels and how they are labelled are the whole of its look — this
+  // is what TradingView's "Template" saves.
+  "fibLevels",
+  "showTrendLine",
+  "trendDash",
+  "levelsDash",
+  "levelsWidth",
+  "fibExtend",
+  "oneColor",
+  "reverse",
+  "showPrices",
+  "showLevelLabels",
+  "levelFormat",
+  "labelX",
+  "labelY",
+  "lineStyle",
+  "startArrow",
+  "endArrow",
 ] as const;
 
 /** Strips a drawing down to just its look, dropping where it sat. */

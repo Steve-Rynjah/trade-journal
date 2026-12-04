@@ -20,12 +20,33 @@ export function PnlCard({
   pnl,
   trades,
   action,
+  known = true,
 }: {
   pnl: Pnl;
   trades: number;
-  /** Sits in the top-right corner — the risk the figures are computed at. */
+  /** Sits in the top-right corner. */
   action?: ReactNode;
+  /**
+   * False until a version is picked: there is no account to show a balance
+   * for, so every figure reads "–" instead of a made-up $5,000.
+   */
+  known?: boolean;
 }) {
+  if (!known) {
+    return (
+      <div className="rounded-2xl border border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-white/[0.03]">
+        <div className="flex items-center gap-2">
+          <p className="text-theme-sm text-gray-500 dark:text-gray-400">Net profit &amp; loss</p>
+          <span className="tnum text-theme-sm font-semibold text-gray-400">–</span>
+        </div>
+        <p className="tnum mt-2 text-title-sm font-bold text-gray-400 dark:text-gray-500">–</p>
+        <p className="mt-4 text-theme-xs text-gray-500 dark:text-gray-400">
+          Pick a version to see its account
+        </p>
+      </div>
+    );
+  }
+
   const flat = pnl.net === 0;
   const up = pnl.net > 0;
 
@@ -66,8 +87,6 @@ export function PnlCard({
         </span>
       </div>
 
-      {/* No "1% risk = $50 per trade" line: the risk menu above already prints
-          the amount against every option it offers. */}
       <p className="tnum mt-4 text-theme-xs text-gray-500 dark:text-gray-400">
         {trades === 0
           ? "No trades in this month"
