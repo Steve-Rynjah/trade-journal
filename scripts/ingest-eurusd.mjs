@@ -15,6 +15,10 @@
  * 2026-12-01` — rather than re-downloading years Dukascopy already sent.
  * Anything at or after `fromISO` is replaced by what was fetched.
  *
+ * EURUSD_TF=m5 fetches 5-minute bars into eurusd_m5.bin instead — the file the
+ * app falls back to while no 1-minute file exists. Extend that one this way so
+ * the history it already holds is kept.
+ *
  * EURUSD_OUT=/some/path writes somewhere else — for building a long range in
  * pieces without the app picking up a half-finished file.
  */
@@ -37,20 +41,22 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
  * One-minute bars: the finest step the replay can take. Every higher timeframe,
  * 5m included, is folded up from these in the browser.
  */
+const TIMEFRAME = process.env.EURUSD_TF ?? "m1";
+if (TIMEFRAME !== "m1" && TIMEFRAME !== "m5") throw new Error(`EURUSD_TF must be m1 or m5, not ${TIMEFRAME}`);
 const OUT = process.env.EURUSD_OUT
   ? resolve(process.env.EURUSD_OUT)
-  : resolve(root, "public/data/eurusd_m1.bin");
+  : resolve(root, `public/data/eurusd_${TIMEFRAME}.bin`);
 
 const from = new Date(process.argv[2] ?? "2025-01-01");
 const to = new Date(process.argv[3] ?? new Date());
 
-console.log(`EURUSD m1  ${from.toISOString().slice(0, 10)} -> ${to.toISOString().slice(0, 10)}`);
+console.log(`EURUSD ${TIMEFRAME}  ${from.toISOString().slice(0, 10)} -> ${to.toISOString().slice(0, 10)}`);
 
 const started = Date.now();
 const bars = await getHistoricalRates({
   instrument: "eurusd",
   dates: { from, to },
-  timeframe: "m1",
+  timeframe: TIMEFRAME,
   format: "json",
   // Bid, not mid: it is the side a long exits on, so levels drawn here line up
   // with what a real fill would have been.

@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   useTransition,
+  type DragEvent,
   type ReactNode,
 } from "react";
 import { AnimatePresence, motion } from "motion/react";
@@ -18,10 +19,23 @@ import {
   updateJournalEntry,
 } from "@/app/journal-actions";
 import {
+  DEFAULT_PHASE,
+  INSTRUMENTS,
+  JOURNAL_RISKS,
   MAX_JOURNAL_CHARTS,
   NEWS_OPTIONS,
+  PHASES,
+  PNL_PATTERN,
+  formatPnl,
+  instrumentLabel,
+  phaseLabel,
+  riskLabel,
+  sanitisePnl,
+  type Instrument,
   type JournalEntryWithCharts,
+  type JournalRisk,
   type News,
+  type Phase,
 } from "@/lib/journal";
 import {
   ACCOUNT_SIZES,
@@ -38,21 +52,14 @@ import {
   type RiskPercent,
 } from "@/lib/stats";
 import {
-  BIASES,
   DIRECTIONS,
-  RESULTS,
-  composeRatio,
-  parseRatio,
-  sanitiseRatioLeg,
   dayNameOf,
   defaultDateInMonth,
   formatTradeDate,
   isValidDate,
   isWeekday,
-  type Bias,
   type Direction,
   type Screenshot,
-  type TradeResult,
 } from "@/lib/types";
 import { Pagination } from "../pagination";
 import { ScreenshotLightbox, type Lightbox } from "../screenshot-lightbox";
@@ -62,9 +69,7 @@ import {
   IconButton,
   SelectCell,
   Thumb,
-  biasTone,
   directionTone,
-  resultTone,
 } from "../journal/trade-sheet";
 import { LongShortCard } from "../charts/long-short-card";
 import { PnlCard } from "../charts/pnl-card";
@@ -72,25 +77,29 @@ import { WinLoseDonut } from "../charts/win-lose-donut";
 import { CALENDAR_ICON, SHEET_ICON } from "../period-filter";
 import { RowMenu } from "../row-menu";
 import {
-  BiasBadge,
   Card,
   CardHeader,
   DirectionBadge,
   ResultBadge,
-  biasLabel,
   fieldClass,
+  fieldGood,
 } from "../ui";
+
+const CHART_TYPES = ["image/png", "image/jpeg", "image/webp", "image/avif"];
+
+/** A row a file is being dragged over. */
+const DROP_RING =
+  "bg-brand-50 outline-2 -outline-offset-2 outline-dashed outline-brand-400 dark:bg-brand-500/10";
 
 type Draft = {
   tradeDate: string;
-  bias: Bias | "";
+  instrument: Instrument | "";
   direction: Direction | "";
   /** Was there high-impact news around the trade. */
   news: News | "";
-  /** The RR legs, `1` and `2` for `1 : 2`. Both are the journal's to set. */
-  riskLeg: string;
-  rewardLeg: string;
-  result: TradeResult | "";
+  risk: JournalRisk | "";
+  /** As typed, `120` or `-50`. Its sign decides win or loss. */
+  pnl: string;
   journal: string;
   /** Picked but not uploaded yet. */
   charts: File[];
@@ -99,12 +108,11 @@ type Draft = {
 function blankDraft(): Draft {
   return {
     tradeDate: "",
-    bias: "",
+    instrument: "",
     direction: "",
     news: "",
-    riskLeg: "1",
-    rewardLeg: "2",
-    result: "",
+    risk: "",
+    pnl: "",
     journal: "",
     charts: [],
   };
@@ -113,30 +121,30 @@ function blankDraft(): Draft {
 function draftOf(entry: JournalEntryWithCharts): Draft {
   return {
     tradeDate: entry.tradeDate,
-    bias: entry.bias,
+    instrument: entry.instrument,
     direction: entry.direction,
     news: entry.news,
-    riskLeg: parseRatio(entry.ratio).risk,
-    rewardLeg: parseRatio(entry.ratio).reward,
-    result: entry.result,
+    risk: riskOf(entry.riskPercent),
+    pnl: entry.pnl === null ? "" : String(entry.pnl),
     journal: entry.journal ?? "",
     charts: [],
   };
 }
 
-function ratioOf(draft: Draft): string {
-  return composeRatio(draft.riskLeg, draft.rewardLeg);
+/** A stored risk back to the select's value; anything off the list reads unset. */
+function riskOf(percent: number | null): JournalRisk | "" {
+  return JOURNAL_RISKS.find((risk) => Number(risk) === percent) ?? "";
 }
 
 /** Why the row cannot be saved yet, in the order you would fill it in. */
 function blockedReason(draft: Draft, date: string): string | null {
   if (!isValidDate(date)) return "Pick a date.";
   if (!isWeekday(date)) return "Forex week runs Monday to Friday.";
-  if (!draft.bias) return "Choose a bias.";
+  if (!draft.instrument) return "Choose an instrument.";
   if (!draft.direction) return "Choose a direction.";
   if (!draft.news) return "Choose YES or NO for News.";
-  if (!ratioOf(draft)) return "Enter both legs of the RR.";
-  if (!draft.result) return "Choose a result.";
+  if (!draft.risk) return "Choose a risk %.";
+  if (!PNL_PATTERN.test(draft.pnl)) return "Enter the PnL, e.g. 120 or -50.";
   return null;
 }
 
@@ -144,17 +152,19 @@ function toFormData(
   draft: Draft,
   date: string,
   version: number,
+  phase: Phase,
   id?: string,
 ): FormData {
   const data = new FormData();
   if (id) data.set("id", id);
   data.set("trade_date", date);
   data.set("version", String(version));
-  data.set("bias", draft.bias);
+  data.set("phase", phase);
+  data.set("instrument", draft.instrument);
   data.set("direction", draft.direction);
   data.set("news", draft.news);
-  data.set("ratio", ratioOf(draft));
-  data.set("result", draft.result);
+  data.set("risk_percent", draft.risk);
+  data.set("pnl", draft.pnl);
   data.set("journal", draft.journal);
   for (const file of draft.charts) data.append("chart", file);
   return data;
@@ -172,11 +182,7 @@ export function LiveJournal({
   loadError: string | null;
 }) {
   const {
-    month,
-    year,
     version,
-    setMonth,
-    setYear,
     setVersion,
     accountSize,
     setAccountSize,
@@ -195,6 +201,33 @@ export function LiveJournal({
   // Collapsed by default: the table is the page, the cards are on request.
   const [showStats, setShowStats] = useState(false);
   const [requestedPage, setRequestedPage] = useState(1);
+  const [phase, setPhaseState] = useState<Phase>(DEFAULT_PHASE);
+  // The journal's own month, not the one Home and Analytics share: those open
+  // on the latest backtest trade, which can be months back. Live trades are
+  // journalled as they happen, so the tab always opens on this month.
+  const [month, setMonth] = useState(() => new Date().getMonth() + 1);
+  const [year, setYear] = useState(() => new Date().getFullYear());
+  /** The row a dragged file is over: `"draft"` or an entry id. */
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
+
+  function setPhase(next: Phase) {
+    setPhaseState(next);
+    setRequestedPage(1);
+  }
+
+  // A screenshot dropped beside the table would make the browser open the image
+  // and throw away the open row. Only rows take drops.
+  useEffect(() => {
+    function swallow(event: globalThis.DragEvent) {
+      if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+    }
+    window.addEventListener("dragover", swallow);
+    window.addEventListener("drop", swallow);
+    return () => {
+      window.removeEventListener("dragover", swallow);
+      window.removeEventListener("drop", swallow);
+    };
+  }, []);
 
   const uploadFor = useRef<string | null>(null);
   const rowFileRef = useRef<HTMLInputElement>(null);
@@ -205,11 +238,13 @@ export function LiveJournal({
     () =>
       entries.filter(
         (entry) =>
-          entry.version === version && entry.tradeDate.slice(0, 7) === monthKey,
+          entry.phase === phase &&
+          entry.version === version &&
+          entry.tradeDate.slice(0, 7) === monthKey,
       ),
-    [entries, version, monthKey],
+    [entries, phase, version, monthKey],
   );
-  const sheetLabel = `${MONTHS[month - 1]} ${year} · ${versionLabel(version)}`;
+  const sheetLabel = `${MONTHS[month - 1]} ${year} · ${versionLabel(version)} · ${phaseLabel(phase)}`;
 
   const pageCount = Math.max(1, Math.ceil(rows.length / pageSize));
   const page = Math.min(requestedPage, pageCount);
@@ -219,10 +254,11 @@ export function LiveJournal({
   const draftDate = draft.tradeDate || fallbackDate;
   const blocked = blockedReason(draft, draftDate);
   const touched =
-    draft.bias ||
+    draft.instrument ||
     draft.direction ||
     draft.news ||
-    draft.result;
+    draft.risk ||
+    draft.pnl;
 
   const split = splitResults(rows);
   const pnl = computePnl(rows, accountSize, riskPercent);
@@ -234,7 +270,6 @@ export function LiveJournal({
     const years = new Set<number>();
     for (let offset = 0; offset <= 5; offset += 1) years.add(current + offset);
     for (const entry of entries) years.add(Number(entry.tradeDate.slice(0, 4)));
-    // The year is shared with Home, which still offers past years for backtests.
     years.add(year);
     return [...years]
       .sort((a, b) => a - b)
@@ -244,7 +279,9 @@ export function LiveJournal({
   const versionOptions: MenuOption<number>[] = SHEET_VERSIONS.map((value) => {
     const used = entries.filter(
       (entry) =>
-        entry.version === value && entry.tradeDate.slice(0, 7) === monthKey,
+        entry.phase === phase &&
+        entry.version === value &&
+        entry.tradeDate.slice(0, 7) === monthKey,
     ).length;
     return {
       value,
@@ -256,12 +293,29 @@ export function LiveJournal({
   const monthOptions: MenuOption<number>[] = MONTHS.map((name, index) => {
     const key = `${year}-${String(index + 1).padStart(2, "0")}`;
     const count = entries.filter(
-      (entry) => entry.version === version && entry.tradeDate.startsWith(key),
+      (entry) =>
+        entry.phase === phase &&
+        entry.version === version &&
+        entry.tradeDate.startsWith(key),
     ).length;
     return {
       value: index + 1,
       label: name,
       hint: count > 0 ? String(count) : undefined,
+    };
+  });
+
+  const phaseOptions: MenuOption<Phase>[] = PHASES.map((value) => {
+    const used = entries.filter(
+      (entry) =>
+        entry.phase === value &&
+        entry.version === version &&
+        entry.tradeDate.slice(0, 7) === monthKey,
+    ).length;
+    return {
+      value,
+      label: phaseLabel(value),
+      hint: used > 0 ? String(used) : undefined,
     };
   });
 
@@ -289,7 +343,7 @@ export function LiveJournal({
     setError(null);
     const date = draftDate;
     startTransition(async () => {
-      const result = await createJournalEntry(toFormData(draft, date, version));
+      const result = await createJournalEntry(toFormData(draft, date, version, phase));
       if (result.status === "success") {
         setDraft(blankDraft());
         setRequestedPage(1);
@@ -318,6 +372,7 @@ export function LiveJournal({
           editDraft,
           editDraft.tradeDate,
           editing?.version ?? version,
+          editing?.phase ?? phase,
           editingId,
         ),
       );
@@ -337,8 +392,7 @@ export function LiveJournal({
     });
   }
 
-  function attach(files: File[]) {
-    const id = uploadFor.current;
+  function attach(id: string | null, files: File[]) {
     if (!id || files.length === 0) return;
     setError(null);
     startTransition(async () => {
@@ -368,8 +422,39 @@ export function LiveJournal({
     });
   }
 
+  /**
+   * Drag a screenshot straight onto a row — the macOS thumbnail, a Finder
+   * file, an image from another tab. The open row and a row being edited keep
+   * it with their draft; a saved row uploads it at once.
+   */
+  function dropZone(target: string, onFiles: (files: FileList) => void) {
+    return {
+      onDragOver: (event: DragEvent<HTMLTableRowElement>) => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        if (dropTarget !== target) setDropTarget(target);
+      },
+      onDragLeave: (event: DragEvent<HTMLTableRowElement>) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setDropTarget(null);
+        }
+      },
+      onDrop: (event: DragEvent<HTMLTableRowElement>) => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        setDropTarget(null);
+        onFiles(event.dataTransfer.files);
+      },
+    };
+  }
+
   function fit(picked: FileList | null, room: number): File[] {
-    const files = Array.from(picked ?? []);
+    const all = Array.from(picked ?? []);
+    const files = all.filter((file) => CHART_TYPES.includes(file.type));
+    if (files.length < all.length) {
+      setError("Charts must be PNG, JPEG, WebP or AVIF images.");
+    }
     if (files.length > room) {
       setError(
         `An entry holds at most ${MAX_JOURNAL_CHARTS} charts — kept the first ${Math.max(0, room)}.`,
@@ -388,6 +473,13 @@ export function LiveJournal({
             options={versionOptions}
             onChange={setVersion}
             icon={SHEET_ICON}
+            widthClass="w-40"
+          />
+          <SelectMenu
+            label="Phase"
+            value={phase}
+            options={phaseOptions}
+            onChange={setPhase}
             widthClass="w-40"
           />
           <SelectMenu
@@ -609,11 +701,11 @@ export function LiveJournal({
               <tr className="border-y border-gray-200 bg-gray-50 dark:border-gray-800 dark:bg-white/[0.02]">
                 {[
                   "Date",
-                  "Bias",
+                  "Instrument",
                   "Direction",
                   "News",
-                  "RR",
-                  "Result",
+                  "Risk %",
+                  "PnL",
                   "Journal",
                   "Chart",
                 ].map((label, index, all) => (
@@ -627,7 +719,23 @@ export function LiveJournal({
               </tr>
             </thead>
             <tbody>
-              <tr className="border-b border-gray-200 bg-brand-25 dark:border-gray-800 dark:bg-brand-500/5">
+              <tr
+                className={`border-b border-gray-200 dark:border-gray-800 ${
+                  dropTarget === "draft"
+                    ? DROP_RING
+                    : "bg-brand-25 dark:bg-brand-500/5"
+                }`}
+                {...dropZone("draft", (picked) => {
+                  const files = fit(
+                    picked,
+                    MAX_JOURNAL_CHARTS - draft.charts.length,
+                  );
+                  setDraft((current) => ({
+                    ...current,
+                    charts: [...current.charts, ...files],
+                  }));
+                })}
+              >
                 <DraftCells
                   draft={draft}
                   shownDate={draftDate}
@@ -660,7 +768,24 @@ export function LiveJournal({
                   return (
                     <tr
                       key={entry.id}
-                      className="border-b border-gray-100 bg-gray-50 dark:border-gray-800 dark:bg-white/[0.04]"
+                      className={`border-b border-gray-100 dark:border-gray-800 ${
+                        dropTarget === entry.id
+                          ? DROP_RING
+                          : "bg-gray-50 dark:bg-white/[0.04]"
+                      }`}
+                      {...dropZone(entry.id, (picked) => {
+                        const files = fit(
+                          picked,
+                          MAX_JOURNAL_CHARTS -
+                            entry.screenshots.length -
+                            editDraft.charts.length,
+                        );
+                        setEditDraft((current) =>
+                          current
+                            ? { ...current, charts: [...current.charts, ...files] }
+                            : current,
+                        );
+                      })}
                     >
                       <DraftCells
                         draft={editDraft}
@@ -717,7 +842,14 @@ export function LiveJournal({
                 return (
                   <tr
                     key={entry.id}
-                    className="group border-b border-gray-100 transition-colors hover:bg-gray-50 dark:border-gray-800 dark:hover:bg-white/[0.02]"
+                    className={`group border-b border-gray-100 transition-colors dark:border-gray-800 ${
+                      dropTarget === entry.id
+                        ? DROP_RING
+                        : "hover:bg-gray-50 dark:hover:bg-white/[0.02]"
+                    }`}
+                    {...dropZone(entry.id, (picked) =>
+                      attach(entry.id, fit(picked, room)),
+                    )}
                   >
                     <td
                       className={`${TD} cell-rule tnum whitespace-nowrap font-medium text-gray-700 dark:text-gray-300`}
@@ -728,7 +860,7 @@ export function LiveJournal({
                       </span>
                     </td>
                     <td className={`${TD} cell-rule`}>
-                      <BiasBadge bias={entry.bias} />
+                      <InstrumentBadge instrument={entry.instrument} />
                     </td>
                     <td className={`${TD} cell-rule`}>
                       <DirectionBadge direction={entry.direction} />
@@ -739,10 +871,21 @@ export function LiveJournal({
                     <td
                       className={`${TD} cell-rule tnum whitespace-nowrap font-medium text-gray-700 dark:text-gray-300`}
                     >
-                      {entry.ratio}
+                      {entry.riskPercent === null ? (
+                        <span className="text-gray-300 dark:text-gray-600">
+                          —
+                        </span>
+                      ) : (
+                        `${entry.riskPercent}%`
+                      )}
                     </td>
                     <td className={`${TD} cell-rule`}>
-                      <ResultBadge result={entry.result} />
+                      {entry.pnl === null ? (
+                        // Entries from before PnL was asked keep their result.
+                        <ResultBadge result={entry.result} />
+                      ) : (
+                        <PnlValue pnl={entry.pnl} />
+                      )}
                     </td>
                     <td
                       className={`${TD} cell-rule whitespace-pre-line break-words text-gray-600 dark:text-gray-400`}
@@ -768,7 +911,7 @@ export function LiveJournal({
                             <button
                               type="button"
                               disabled={pending}
-                              title="Add chart images"
+                              title="Add chart images, or drag a screenshot onto the row"
                               onClick={() => {
                                 uploadFor.current = entry.id;
                                 rowFileRef.current?.click();
@@ -843,7 +986,10 @@ export function LiveJournal({
               charts: [...editDraft.charts, ...files],
             });
           } else {
-            attach(fit(event.target.files, MAX_JOURNAL_CHARTS - saved));
+            attach(
+              uploadFor.current,
+              fit(event.target.files, MAX_JOURNAL_CHARTS - saved),
+            );
           }
           event.target.value = "";
         }}
@@ -869,6 +1015,33 @@ export function LiveJournal({
   );
 }
 
+/** EUR/USD reads green; XAU/USD reads gold, like the metal. */
+const INSTRUMENT_BADGE: Record<Instrument, string> = {
+  EURUSD:
+    "bg-success-50 text-success-700 dark:bg-success-500/15 dark:text-success-500",
+  XAUUSD: "bg-[#fef3c7] text-[#a16207] dark:bg-[#fdb022]/15 dark:text-[#fdb022]",
+};
+
+const INSTRUMENT_FIELD: Record<Instrument, string> = {
+  EURUSD: fieldGood,
+  XAUUSD:
+    "border-[#fde68a] bg-[#fef3c7] font-medium text-[#a16207] hover:border-[#fcd34d] dark:border-[#fdb022]/30 dark:bg-[#fdb022]/10 dark:text-[#fdb022]",
+};
+
+function instrumentTone(instrument: Instrument): string {
+  return INSTRUMENT_FIELD[instrument];
+}
+
+function InstrumentBadge({ instrument }: { instrument: Instrument }) {
+  return (
+    <span
+      className={`inline-flex items-center justify-center whitespace-nowrap rounded-full px-2.5 py-0.5 text-theme-xs font-semibold ${INSTRUMENT_BADGE[instrument]}`}
+    >
+      {instrumentLabel(instrument)}
+    </span>
+  );
+}
+
 const NEWS_BADGE: Record<News, string> = {
   YES: "bg-warning-50 text-warning-700 dark:bg-warning-500/15 dark:text-orange-400",
   NO: "bg-gray-100 text-gray-600 dark:bg-white/[0.08] dark:text-gray-300",
@@ -884,31 +1057,48 @@ function NewsBadge({ news }: { news: News }) {
   );
 }
 
-function RatioLeg({
-  label,
+/** Green above zero (a win), red below (a loss), grey at zero (break even). */
+function pnlTone(pnl: number): string {
+  if (pnl > 0) return "text-success-600 dark:text-success-500";
+  if (pnl < 0) return "text-error-600 dark:text-error-500";
+  return "text-gray-500 dark:text-gray-400";
+}
+
+function PnlValue({ pnl }: { pnl: number }) {
+  return (
+    <span className={`tnum whitespace-nowrap font-semibold ${pnlTone(pnl)}`}>
+      {formatPnl(pnl)}
+    </span>
+  );
+}
+
+function PnlInput({
   value,
   onChange,
   onSubmit,
 }: {
-  label: string;
   value: string;
   onChange: (next: string) => void;
   onSubmit: () => void;
 }) {
+  const parsed = PNL_PATTERN.test(value) ? Number(value) : null;
   return (
     <input
       type="text"
       inputMode="decimal"
-      aria-label={label}
+      aria-label="PnL"
+      placeholder="e.g. 120 or -50"
       value={value}
-      onChange={(event) => onChange(sanitiseRatioLeg(event.target.value))}
+      onChange={(event) => onChange(sanitisePnl(event.target.value))}
       onKeyDown={(event) => {
         if (event.key === "Enter") {
           event.preventDefault();
           onSubmit();
         }
       }}
-      className={`${fieldClass} tnum h-9 w-full min-w-0 px-1.5 text-center`}
+      className={`${fieldClass} tnum h-9 w-full min-w-0 px-2 font-semibold ${
+        parsed === null ? "" : pnlTone(parsed)
+      }`}
     />
   );
 }
@@ -986,12 +1176,13 @@ function DraftCells({
       </td>
       <td className={`${TD} cell-rule`}>
         <SelectCell
-          label="Bias"
-          value={draft.bias}
-          options={BIASES}
-          onChange={(bias) => onChange({ ...draft, bias })}
-          tone={biasTone}
-          format={biasLabel}
+          label="Instrument"
+          value={draft.instrument}
+          options={INSTRUMENTS}
+          onChange={(instrument) => onChange({ ...draft, instrument })}
+          format={instrumentLabel}
+          tone={instrumentTone}
+          minWidth="min-w-[6.5rem]"
         />
       </td>
       <td className={`${TD} cell-rule`}>
@@ -1012,29 +1203,19 @@ function DraftCells({
         />
       </td>
       <td className={`${TD} cell-rule`}>
-        <span className="flex items-center gap-1">
-          <RatioLeg
-            label="RR risk leg"
-            value={draft.riskLeg}
-            onChange={(riskLeg) => onChange({ ...draft, riskLeg })}
-            onSubmit={onSubmit}
-          />
-          <span className="text-gray-400">:</span>
-          <RatioLeg
-            label="RR reward leg"
-            value={draft.rewardLeg}
-            onChange={(rewardLeg) => onChange({ ...draft, rewardLeg })}
-            onSubmit={onSubmit}
-          />
-        </span>
+        <SelectCell
+          label="Risk %"
+          value={draft.risk}
+          options={JOURNAL_RISKS}
+          onChange={(risk) => onChange({ ...draft, risk })}
+          format={riskLabel}
+        />
       </td>
       <td className={`${TD} cell-rule`}>
-        <SelectCell
-          label="Result"
-          value={draft.result}
-          options={RESULTS}
-          onChange={(result) => onChange({ ...draft, result })}
-          tone={resultTone}
+        <PnlInput
+          value={draft.pnl}
+          onChange={(pnl) => onChange({ ...draft, pnl })}
+          onSubmit={onSubmit}
         />
       </td>
       <td className={`${TD} cell-rule`}>
@@ -1089,7 +1270,7 @@ function DraftCells({
               title={
                 room <= 0
                   ? `An entry holds at most ${MAX_JOURNAL_CHARTS} charts`
-                  : "Pick one or more chart images"
+                  : "Pick chart images, or drag a screenshot onto the row"
               }
               className="w-full rounded-lg border border-dashed border-gray-300 px-2 py-1.5 text-theme-xs text-gray-500 transition-colors hover:border-brand-300 hover:text-brand-500 disabled:cursor-default disabled:opacity-50 dark:border-gray-700 dark:text-gray-400"
             >

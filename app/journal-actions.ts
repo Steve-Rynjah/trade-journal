@@ -5,22 +5,26 @@ import { revalidatePath } from "next/cache";
 import { currentUser, type SessionUser } from "@/lib/auth";
 import type { FormState } from "@/lib/form-state";
 import {
+  INSTRUMENTS,
+  JOURNAL_RISKS,
   MAX_JOURNAL_CHARTS,
   MAX_JOURNAL_LENGTH,
   NEWS_OPTIONS,
+  PHASES,
+  PNL_PATTERN,
+  type Instrument,
+  type JournalRisk,
   type News,
+  type Phase,
 } from "@/lib/journal";
 import { createClient } from "@/lib/supabase/server";
 import { SCREENSHOT_BUCKET } from "@/lib/supabase/config";
 import { FIRST_VERSION, MAX_SHEET_VERSIONS } from "@/lib/stats";
 import {
-  BIASES,
   DIRECTIONS,
-  MAX_RATIO_LENGTH,
-  RESULTS,
   isValidDate,
   isWeekday,
-  type Bias,
+  resultFromPnl,
   type Direction,
   type TradeResult,
 } from "@/lib/types";
@@ -39,10 +43,13 @@ type Supabase = Awaited<ReturnType<typeof createClient>>;
 type ParsedEntry = {
   trade_date: string;
   version: number;
-  bias: Bias;
+  phase: Phase;
+  instrument: Instrument;
   direction: Direction;
   news: News;
-  ratio: string;
+  risk_percent: number;
+  pnl: number;
+  /** Derived from the PnL's sign, so the analytics' win/loss reads stay in step. */
   result: TradeResult;
   journal: string | null;
 };
@@ -55,12 +62,13 @@ function parseEntry(formData: FormData): {
 
   const tradeDate = String(formData.get("trade_date") ?? "").trim();
   const version = Number(formData.get("version") ?? FIRST_VERSION);
-  const bias = String(formData.get("bias") ?? "");
+  const phase = String(formData.get("phase") ?? "");
+  const instrument = String(formData.get("instrument") ?? "");
   const direction = String(formData.get("direction") ?? "");
-  const result = String(formData.get("result") ?? "");
+  const risk = String(formData.get("risk_percent") ?? "");
+  const pnlText = String(formData.get("pnl") ?? "").trim();
   const journal = String(formData.get("journal") ?? "").trim();
   const news = String(formData.get("news") ?? "");
-  const ratio = String(formData.get("ratio") ?? "").trim();
 
   if (!isValidDate(tradeDate)) fieldErrors.trade_date = "Pick a date.";
   else if (!isWeekday(tradeDate)) fieldErrors.trade_date = "Forex week runs Monday to Friday.";
@@ -68,15 +76,12 @@ function parseEntry(formData: FormData): {
   if (!Number.isInteger(version) || version < FIRST_VERSION || version > MAX_SHEET_VERSIONS) {
     fieldErrors.version = "Pick a version.";
   }
-  if (!BIASES.includes(bias as Bias)) fieldErrors.bias = "Choose a bias.";
+  if (!PHASES.includes(phase as Phase)) fieldErrors.phase = "Pick a phase.";
+  if (!INSTRUMENTS.includes(instrument as Instrument)) fieldErrors.instrument = "Choose an instrument.";
   if (!DIRECTIONS.includes(direction as Direction)) fieldErrors.direction = "Choose a direction.";
-  if (!RESULTS.includes(result as TradeResult)) fieldErrors.result = "Choose a result.";
-
   if (!NEWS_OPTIONS.includes(news as News)) fieldErrors.news = "Choose YES or NO for News.";
-
-  if (!/^\d+(\.\d+)? : \d+(\.\d+)?$/.test(ratio) || ratio.length > MAX_RATIO_LENGTH) {
-    fieldErrors.ratio = "Enter both legs of the RR.";
-  }
+  if (!JOURNAL_RISKS.includes(risk as JournalRisk)) fieldErrors.risk_percent = "Choose a risk %.";
+  if (!PNL_PATTERN.test(pnlText)) fieldErrors.pnl = "Enter the PnL, e.g. 120 or -50.";
 
   if (journal.length > MAX_JOURNAL_LENGTH) {
     fieldErrors.journal = `Keep the journal under ${MAX_JOURNAL_LENGTH} characters.`;
@@ -88,11 +93,13 @@ function parseEntry(formData: FormData): {
     values: {
       trade_date: tradeDate,
       version,
-      bias: bias as Bias,
+      phase: phase as Phase,
+      instrument: instrument as Instrument,
       direction: direction as Direction,
       news: news as News,
-      ratio,
-      result: result as TradeResult,
+      risk_percent: Number(risk),
+      pnl: Number(pnlText),
+      result: resultFromPnl(Number(pnlText)),
       journal: journal === "" ? null : journal,
     },
   };

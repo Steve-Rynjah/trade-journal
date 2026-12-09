@@ -5,7 +5,7 @@ import { SCREENSHOT_BUCKET, SIGNED_URL_TTL_SECONDS } from "./supabase/config";
 import { rowToEntry, type JournalEntryWithCharts, type JournalRow } from "./journal";
 
 const JOURNAL_SELECT =
-  "id, trade_date, version, bias, direction, news, ratio, result, journal, screenshot_paths, created_at";
+  "id, trade_date, version, phase, instrument, direction, news, risk_percent, pnl, ratio, result, journal, screenshot_paths, created_at";
 
 export type JournalLoad =
   | { ok: true; entries: JournalEntryWithCharts[] }
@@ -29,12 +29,15 @@ export async function getJournalEntries(): Promise<JournalLoad> {
       .order("created_at", { ascending: false });
 
     if (error) {
-      const missing = error.code === "PGRST205" || error.message.includes("journal_entries");
+      const missingColumn = error.code === "42703";
+      const missingTable = !missingColumn && (error.code === "PGRST205" || error.message.includes("journal_entries"));
       return {
         ok: false,
-        error: missing
-          ? "The journal table does not exist yet — run supabase/migrations/0013_journal_entries.sql."
-          : `Could not load the journal: ${error.message}`,
+        error: missingColumn
+          ? "The journal needs its new columns — run supabase/migrations/0021_journal_phase_instrument_risk_pnl.sql."
+          : missingTable
+            ? "The journal table does not exist yet — run supabase/migrations/0013_journal_entries.sql."
+            : `Could not load the journal: ${error.message}`,
       };
     }
 

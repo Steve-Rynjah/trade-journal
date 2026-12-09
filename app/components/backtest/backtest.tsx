@@ -763,6 +763,9 @@ export function Backtest({ session, sets: initialSets }: { session: BacktestSess
         if (response.status === "success") {
           const [year, month] = liveTicket.tradeDate.split("-").map(Number);
           setTicket(null);
+          // The trade is filed — get the panel out of the chart's way. The
+          // notice below is still there if the panel is reopened.
+          setPanelOpen(false);
           // Pull the fresh journal into the shared layout data now, so Home
           // and Analytics already hold this trade when you switch to them.
           router.refresh();

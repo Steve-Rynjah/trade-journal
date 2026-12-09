@@ -119,16 +119,17 @@ export type FibLevel = { value: number; color: string; enabled: boolean };
 /**
  * TradingView's twenty-four slots, row by row as its two-column grid shows them,
  * with the set switched on that this journal actually trades: 0.382, 0.5,
- * 0.62, 0.66 and the 1.618 extension.
+ * 0.62, 0.66 and the 1.618 extension. 0.62 and 0.66 — the golden zone — are
+ * amber so the entry band reads apart from the 0.382 green.
  */
 export const FIB_LEVELS: FibLevel[] = [
   { value: 0, color: "#787b86", enabled: true },
   { value: 0.62, color: "#2962ff", enabled: false },
   { value: 0.382, color: "#4aa58f", enabled: true },
   { value: 0.5, color: "#e5474f", enabled: true },
-  { value: 0.62, color: "#4aa58f", enabled: true },
+  { value: 0.62, color: "#ffb74d", enabled: true },
   { value: 0.786, color: "#22b5bf", enabled: false },
-  { value: 0.66, color: "#4aa58f", enabled: true },
+  { value: 0.66, color: "#ffb74d", enabled: true },
   { value: 1.618, color: "#e5474f", enabled: true },
   { value: 2.618, color: "#f23645", enabled: false },
   { value: 3.618, color: "#9c27b0", enabled: false },
