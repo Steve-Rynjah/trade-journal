@@ -756,7 +756,7 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
       case "rectangle": {
         const [a, b] = screen;
         const right = style.extend ? size.width : Math.max(a.x, b.x);
-        const x = Math.min(a.x, b.x);
+        const x = style.extendLeft ? 0 : Math.min(a.x, b.x);
         const y = Math.min(a.y, b.y);
         const height = Math.abs(b.y - a.y);
 

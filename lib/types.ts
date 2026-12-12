@@ -7,25 +7,13 @@ export const RESULTS = ["WIN", "LOSE", "BE"] as const;
  * The setups a trade can be tagged with. Several can apply to one trade, and
  * the database check holds the same list — add one here, add it there too.
  */
-export const SETUPS = [
-  "Asia Sweep",
-  "Asia Support",
-  "Asia Resistance",
-  "Equal Highs",
-  "Equal Lows",
-  "Nearest $ HTF",
-  "London Continuation",
-  "Asia Range",
-  "Asia Trend",
-  "Support >> Resistance",
-  "Resistance >> Support",
-  "Asia N-Pattern",
-  "London Open",
-  "NY Open",
-] as const;
+export const SETUPS = ["Asia Sweep", "FIB Retracement", "Continuation Trade"] as const;
 
-/** The two session opens a replayed trade is tagged with from the trade panel. */
-export const SESSION_SETUPS = ["London Open", "NY Open"] as const satisfies readonly Setup[];
+/**
+ * The session open a trade was taken at. One per trade, its own column — kept
+ * apart from the setups. The database check holds the same list.
+ */
+export const SESSIONS = ["London Open", "New York Open"] as const;
 
 /** At most this many charts per trade — enough for HTF context plus entry. */
 export const MAX_SCREENSHOTS_PER_TRADE = 6;
@@ -34,6 +22,7 @@ export type Bias = (typeof BIASES)[number];
 export type Direction = (typeof DIRECTIONS)[number];
 export type TradeResult = (typeof RESULTS)[number];
 export type Setup = (typeof SETUPS)[number];
+export type TradeSession = (typeof SESSIONS)[number];
 
 /**
  * Every new trade is taken at 1 : 2. The column is no longer on the sheet, but
@@ -60,6 +49,8 @@ export type Trade = {
   result: TradeResult;
   /** Chip tags, in the order of `SETUPS`. Empty when none apply. */
   setups: Setup[];
+  /** London Open or New York Open, or null when not recorded. */
+  session: TradeSession | null;
   remarks: string | null;
   /** Object paths in the screenshots bucket, oldest first. */
   screenshotPaths: string[];
@@ -86,6 +77,7 @@ export type TradeRow = {
   ratio: string | null;
   result: TradeResult;
   setups: string[] | null;
+  session?: string | null;
   remarks: string | null;
   screenshot_paths: string[] | null;
   risk_percent?: number | string | null;
@@ -121,6 +113,7 @@ export function rowToTrade(row: TradeRow): Trade {
     // rows from before PnL existed fall back to the result they were saved with.
     result: pnl === null ? row.result : resultFromPnl(pnl),
     setups: sortSetups(row.setups ?? []),
+    session: asSession(row.session),
     remarks: row.remarks,
     screenshotPaths: row.screenshot_paths ?? [],
     riskPercent: numberOrNull(row.risk_percent),
@@ -128,6 +121,11 @@ export function rowToTrade(row: TradeRow): Trade {
     accountSize: numberOrNull(row.account_size),
     createdAt: row.created_at,
   };
+}
+
+/** A known session, or null for anything else. */
+export function asSession(value: string | null | undefined): TradeSession | null {
+  return SESSIONS.find((session) => session === value) ?? null;
 }
 
 /** Known setups only, in list order — so chips line up the same on every row. */

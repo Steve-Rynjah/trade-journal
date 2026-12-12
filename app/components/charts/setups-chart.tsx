@@ -1,14 +1,14 @@
 import type { SetupScore } from "@/lib/stats";
 
 /**
- * How the London Open and NY Open setups are treating you: +1 for every tagged trade that won,
+ * How each setup (or session open) is treating you: +1 for every tagged trade that won,
  * −1 for every one that lost, break evens nothing.
  *
  * Drawn exactly like Trading days — bars scaled against the strongest setup,
  * blue when it is paying and red when it is not — so the two cards read the
  * same way side by side.
  */
-export function SetupsChart({ rows }: { rows: SetupScore[] }) {
+export function SetupsChart({ rows, empty }: { rows: SetupScore[]; /** Shown when nothing is tagged. */ empty: string }) {
   const max = Math.max(1, ...rows.map((row) => Math.abs(row.net)));
   const wins = rows.reduce((sum, row) => sum + row.wins, 0);
   const losses = rows.reduce((sum, row) => sum + row.losses, 0);
@@ -24,7 +24,7 @@ export function SetupsChart({ rows }: { rows: SetupScore[] }) {
 
           return (
             <li key={row.setup} className="flex items-center gap-3" title={detail}>
-              <span className="w-[5.5rem] shrink-0 text-right text-theme-sm text-gray-500 dark:text-gray-400">
+              <span className="w-[8.5rem] shrink-0 text-right text-theme-sm text-gray-500 dark:text-gray-400">
                 {row.setup}
               </span>
 
@@ -58,7 +58,7 @@ export function SetupsChart({ rows }: { rows: SetupScore[] }) {
 
       <p className="tnum mt-5 border-t border-gray-100 pt-4 text-theme-xs text-gray-500 dark:border-gray-800 dark:text-gray-400">
         {traded === 0
-          ? "No London Open or NY Open trades this month"
+          ? empty
           : `${wins} won · ${losses} lost · ${traded} tagged`}
       </p>
     </div>

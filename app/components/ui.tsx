@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import type { Bias, Direction, Setup, TradeResult } from "@/lib/types";
+import type { Bias, Direction, Setup, TradeResult, TradeSession } from "@/lib/types";
 
 export function Card({
   children,
@@ -93,20 +93,22 @@ export function ResultBadge({ result }: { result: TradeResult }) {
  */
 export const SETUP_STYLES: Record<Setup, string> = {
   "Asia Sweep": "bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300",
-  "Asia Support": "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300",
-  "Asia Resistance": "bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300",
-  "Equal Highs": "bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300",
-  "Equal Lows": "bg-violet-100 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300",
-  "Nearest $ HTF": "bg-orange-100 text-orange-700 dark:bg-orange-500/15 dark:text-orange-300",
-  "London Continuation": "bg-indigo-100 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300",
-  "Asia Range": "bg-teal-100 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300",
-  "Asia Trend": "bg-fuchsia-100 text-fuchsia-700 dark:bg-fuchsia-500/15 dark:text-fuchsia-300",
-  "Support >> Resistance": "bg-lime-100 text-lime-700 dark:bg-lime-500/15 dark:text-lime-300",
-  "Resistance >> Support": "bg-pink-100 text-pink-700 dark:bg-pink-500/15 dark:text-pink-300",
-  "Asia N-Pattern": "bg-cyan-100 text-cyan-700 dark:bg-cyan-500/15 dark:text-cyan-300",
-  "London Open": "bg-blue-100 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300",
-  "NY Open": "bg-yellow-100 text-yellow-800 dark:bg-yellow-500/15 dark:text-yellow-300",
+  "FIB Retracement": "bg-violet-100 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300",
+  "Continuation Trade": "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300",
 };
+
+/** The two session opens, each in its own hue. */
+export const SESSION_STYLES: Record<TradeSession, string> = {
+  "London Open": "bg-blue-100 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300",
+  "New York Open": "bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300",
+};
+
+export function SessionChip({ session }: { session: TradeSession }) {
+  return (
+    <span className={`${BADGE} whitespace-nowrap ${SESSION_STYLES[session]}`}>{session}</span>
+  );
+}
+
 
 export function SetupChip({ setup }: { setup: Setup }) {
   return (

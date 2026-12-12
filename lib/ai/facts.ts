@@ -234,6 +234,7 @@ export function tradeLines(trades: Trade[]): string[] {
       trade.direction,
       `bias ${trade.bias}`,
       `RR ${trade.ratio}`,
+      trade.session === null ? "no session" : `session ${trade.session}`,
       trade.setups.length === 0 ? "no setup" : `setup ${trade.setups.join(" + ")}`,
       trade.result,
       `${rOf(trade) > 0 ? "+" : ""}${rOf(trade)}R`,

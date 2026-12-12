@@ -35,6 +35,7 @@ const PRESET_FIELDS = [
   "fillOpacity",
   "showBorder",
   "extend",
+  "extendLeft",
   "stopColor",
   "targetColor",
   "accountSize",

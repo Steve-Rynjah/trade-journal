@@ -1,8 +1,9 @@
 import {
+  SESSIONS,
+  SETUPS,
   WEEKDAYS,
   dayNameOf,
   type Direction,
-  type Setup,
   type Trade,
   type Weekday,
 } from "./types";
@@ -540,11 +541,9 @@ export function tradingDaysByWeekday(trades: Trade[]): WeekdayDays[] {
    Setups
    --------------------------------------------------------------------------- */
 
-/** The setups Analytics scores — the two session opens trades are taken at. */
-export const SCORED_SETUPS = ["London Open", "NY Open"] as const satisfies readonly Setup[];
-
 export type SetupScore = {
-  setup: Setup;
+  /** The setup or session the row scores. */
+  setup: string;
   wins: number;
   losses: number;
   /** Trades tagged with it, break evens included. */
@@ -553,14 +552,20 @@ export type SetupScore = {
   net: number;
 };
 
-/** Win-minus-loss standing of each scored setup, in list order. */
+function score(label: string, tagged: Trade[]): SetupScore {
+  const wins = tagged.filter((trade) => trade.result === "WIN").length;
+  const losses = tagged.filter((trade) => trade.result === "LOSE").length;
+  return { setup: label, wins, losses, traded: tagged.length, net: wins - losses };
+}
+
+/** Win-minus-loss standing of each setup, in list order. */
 export function setupScores(trades: Trade[]): SetupScore[] {
-  return SCORED_SETUPS.map((setup) => {
-    const tagged = trades.filter((trade) => trade.setups.includes(setup));
-    const wins = tagged.filter((trade) => trade.result === "WIN").length;
-    const losses = tagged.filter((trade) => trade.result === "LOSE").length;
-    return { setup, wins, losses, traded: tagged.length, net: wins - losses };
-  });
+  return SETUPS.map((setup) => score(setup, trades.filter((trade) => trade.setups.includes(setup))));
+}
+
+/** Win-minus-loss standing of each session open, in list order. */
+export function sessionScores(trades: Trade[]): SetupScore[] {
+  return SESSIONS.map((session) => score(session, trades.filter((trade) => trade.session === session)));
 }
 
 /** `+4.0%` / `−4.0%`, matching the money formatter's true minus sign. */

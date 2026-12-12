@@ -22,7 +22,7 @@ import { Pagination } from "../pagination";
 import { PeriodFilter } from "../period-filter";
 import { useTrades, useSheet } from "../shell/app-data";
 import { Card } from "../ui";
-import { TradeSheet, appendRiskPnl, type Draft } from "./trade-sheet";
+import { TradeSheet, appendRiskPnl, appendSessionSetups, type Draft } from "./trade-sheet";
 
 /** A fresh row starts empty — only the hidden 1 : 2 ratio is pre-set. */
 function blankDraft(): Draft {
@@ -30,6 +30,7 @@ function blankDraft(): Draft {
     tradeDate: "",
     bias: "",
     direction: "",
+    session: "",
     setups: [],
     result: "",
     remarks: "",
@@ -94,7 +95,7 @@ export function Journal() {
       data.set("result", draft.result);
       data.set("remarks", draft.remarks);
       appendRiskPnl(data, draft);
-      for (const setup of draft.setups) data.append("setups", setup);
+      appendSessionSetups(data, draft);
       for (const file of draft.screenshots) data.append("screenshot", file);
 
       const result = await createTrade(EMPTY_FORM_STATE, data);

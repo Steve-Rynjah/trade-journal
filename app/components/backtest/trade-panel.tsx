@@ -13,7 +13,8 @@ import {
   BIASES,
   DIRECTIONS,
   MAX_SCREENSHOTS_PER_TRADE,
-  SESSION_SETUPS,
+  SESSIONS,
+  SETUPS,
   type Bias,
   type Direction,
 } from "@/lib/types";
@@ -190,10 +191,18 @@ function LiveTicket({
           onChange={(bias) => actions.onPatch({ bias: bias as Bias })}
         />
       </Field>
+      <Field label="Session">
+        <Select
+          value={ticket.session}
+          options={SESSIONS}
+          placeholder="Select"
+          onChange={(session) => actions.onPatch({ session })}
+        />
+      </Field>
       <Field label="Setup">
         <Select
           value={ticket.setup}
-          options={SESSION_SETUPS}
+          options={SETUPS}
           placeholder="Select"
           onChange={(setup) => actions.onPatch({ setup })}
         />
@@ -347,8 +356,11 @@ function ClosedForm({
       <Field label="Bias">
         <Select value={ticket.bias} options={BIASES} onChange={(b) => actions.onPatch({ bias: b as Bias })} />
       </Field>
+      <Field label="Session">
+        <Select value={ticket.session} options={SESSIONS} placeholder="Select" onChange={(session) => actions.onPatch({ session })} />
+      </Field>
       <Field label="Setup">
-        <Select value={ticket.setup} options={SESSION_SETUPS} placeholder="Select" onChange={(setup) => actions.onPatch({ setup })} />
+        <Select value={ticket.setup} options={SETUPS} placeholder="Select" onChange={(setup) => actions.onPatch({ setup })} />
       </Field>
       <Field label="Risk">
         <Select

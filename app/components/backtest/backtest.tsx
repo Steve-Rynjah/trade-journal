@@ -8,6 +8,7 @@ import { createTrade } from "@/app/actions";
 import { saveSessionProgress, type SetsResult } from "@/app/backtest-actions";
 import { EMPTY_FORM_STATE } from "@/lib/form-state";
 import { MONTHS, formatAccountSize, versionLabel } from "@/lib/stats";
+import { SESSIONS, SETUPS } from "@/lib/types";
 import {
   displayIsoDate,
   isPosition,
@@ -753,7 +754,12 @@ export function Backtest({ session, sets: initialSets }: { session: BacktestSess
       data.set("risk_percent", String(liveTicket.riskPercent));
       data.set("pnl", String(money));
       data.set("account_size", String(account));
-      if (liveTicket.setup) data.append("setups", liveTicket.setup);
+      // A ticket from before the lists changed may hold a stale value; only
+      // send what the server still accepts.
+      const tradeSession = SESSIONS.find((s) => s === liveTicket.session);
+      if (tradeSession) data.set("session", tradeSession);
+      const pickedSetup = SETUPS.find((s) => s === liveTicket.setup);
+      if (pickedSetup) data.append("setups", pickedSetup);
       for (const file of liveTicket.screenshots) data.append("screenshot", file);
 
       setTicketBusy(true);

@@ -231,6 +231,11 @@ export function StyleEditor({
             </Row>
             <Row label="Extend">
               <Toggle
+                checked={style.extendLeft}
+                onChange={(extendLeft) => set({ extendLeft })}
+                label="Extend left"
+              />
+              <Toggle
                 checked={style.extend}
                 onChange={(extend) => set({ extend })}
                 label="Extend right"

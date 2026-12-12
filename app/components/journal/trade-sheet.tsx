@@ -10,7 +10,8 @@ import {
   BIASES,
   DIRECTIONS,
   MAX_SCREENSHOTS_PER_TRADE,
-  SESSION_SETUPS,
+  SESSIONS,
+  SETUPS,
   dayNameOf,
   formatTradeDate,
   monthBounds,
@@ -19,6 +20,7 @@ import {
   type Direction,
   type Screenshot,
   type Setup,
+  type TradeSession,
   type TradeResult,
   type TradeWithScreenshot,
 } from "@/lib/types";
@@ -27,6 +29,7 @@ import {
   biasLabel,
   DirectionBadge,
   SETUP_STYLES,
+  SessionChip,
   SetupChip,
   fieldBad,
   fieldBase,
@@ -43,6 +46,8 @@ export type Draft = {
   tradeDate: string;
   bias: Bias | "";
   direction: Direction | "";
+  /** London Open or New York Open, `""` while unset. */
+  session: TradeSession | "";
   setups: Setup[];
   result: TradeResult | "";
   remarks: string;
@@ -65,6 +70,12 @@ const RISK_OPTIONS = RISK_PERCENTS.map(String);
 export function appendRiskPnl(data: FormData, draft: Pick<Draft, "riskPercent" | "pnl">) {
   data.set("risk_percent", draft.riskPercent);
   data.set("pnl", draft.pnl.trim());
+}
+
+/** The Session and Setup fields of a row, as the server action reads them. */
+export function appendSessionSetups(data: FormData, draft: Pick<Draft, "session" | "setups">) {
+  data.set("session", draft.session);
+  for (const setup of draft.setups) data.append("setups", setup);
 }
 
 function PnlText({ pnl }: { pnl: number | null }) {
@@ -316,7 +327,7 @@ function SetupPicker({
               {/* Pills that wrap: grey until picked, then their own colour with
                   a × to drop them again. */}
               <div className="flex flex-wrap gap-2">
-                {SESSION_SETUPS.map((setup) => {
+                {SETUPS.map((setup) => {
                   const checked = value.includes(setup);
                   return (
                     <button
@@ -473,6 +484,15 @@ function DraftCells({
           tone={directionTone}
         />
       </td>
+      <td className={`${TD_TIGHT} cell-rule`} onKeyDown={onKeyDown}>
+        <SelectCell
+          label="Session"
+          value={draft.session}
+          options={SESSIONS}
+          onChange={(session) => onChange({ ...draft, session })}
+          minWidth="min-w-[9.5rem]"
+        />
+      </td>
       <td className={`${TD} cell-rule`}>
         <SetupPicker value={draft.setups} onChange={(setups) => onChange({ ...draft, setups })} />
       </td>
@@ -615,6 +635,7 @@ export function TradeSheet({
       tradeDate: trade.tradeDate,
       bias: trade.bias,
       direction: trade.direction,
+      session: trade.session ?? "",
       setups: trade.setups,
       result: trade.result,
       remarks: trade.remarks ?? "",
@@ -639,7 +660,7 @@ export function TradeSheet({
     data.set("result", editDraft.result);
     data.set("remarks", editDraft.remarks);
     appendRiskPnl(data, editDraft);
-    for (const setup of editDraft.setups) data.append("setups", setup);
+    appendSessionSetups(data, editDraft);
     for (const file of editDraft.screenshots) data.append("screenshot", file);
 
     const result = await updateTrade(EMPTY_FORM_STATE, data);
@@ -714,7 +735,8 @@ export function TradeSheet({
             <col className="w-[10rem]" />
             <col className="w-[6.75rem]" />
             <col className="w-[8.5rem]" />
-            <col className="w-[20rem]" />
+            <col className="w-[10.5rem]" />
+            <col className="w-[13rem]" />
             <col className="w-[6.5rem]" />
             <col className="w-[7.5rem]" />
             <col className="min-w-[15rem]" />
@@ -726,6 +748,7 @@ export function TradeSheet({
               <th className={`${TH} cell-rule`}>Date</th>
               <th className={`${TH_TIGHT} cell-rule`}>Bias</th>
               <th className={`${TH_TIGHT} cell-rule`}>Direction</th>
+              <th className={`${TH_TIGHT} cell-rule`}>Session</th>
               <th className={`${TH} cell-rule`}>Setup</th>
               <th className={`${TH_TIGHT} cell-rule`}>Risk</th>
               <th className={`${TH_TIGHT} cell-rule`}>PnL</th>
@@ -837,6 +860,13 @@ export function TradeSheet({
                   </td>
                   <td className={`${TD_TIGHT} cell-rule`}>
                     <DirectionBadge direction={trade.direction} />
+                  </td>
+                  <td className={`${TD_TIGHT} cell-rule`}>
+                    {trade.session ? (
+                      <SessionChip session={trade.session} />
+                    ) : (
+                      <span className="text-gray-300 dark:text-gray-600">—</span>
+                    )}
                   </td>
                   <td className={`${TD} cell-rule`}>
                     {trade.setups.length > 0 ? (

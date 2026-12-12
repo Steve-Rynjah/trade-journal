@@ -31,6 +31,8 @@ export type Ticket = {
   direction: Direction;
   riskPercent: number;
   bias: Bias | "";
+  /** London Open or New York Open, `""` until picked. */
+  session: string;
   setup: string;
   /** Frozen on BUY/SELL. */
   fill: { entry: number; stop: number; time: number } | null;
@@ -71,6 +73,7 @@ export function newTicket(drawing: Drawing, riskPercent: number): Ticket {
     direction: long ? "LONG" : "SHORT",
     riskPercent,
     bias: long ? "BULLISH" : "BEARISH",
+    session: "",
     setup: "",
     fill: null,
     checkedTo: -1,

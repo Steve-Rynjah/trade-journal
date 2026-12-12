@@ -59,6 +59,8 @@ export type Drawing = {
   /** Rectangle and ray: carry on to the right edge of the chart. Volume
    *  profile: carry the POC line on past the range. */
   extend?: boolean;
+  /** Rectangle: carry on to the left edge of the chart. */
+  extendLeft?: boolean;
   /** Position boxes. */
   stopColor?: string;
   targetColor?: string;
@@ -199,6 +201,7 @@ export function styleOf(drawing: Drawing) {
     fillOpacity: drawing.fillOpacity ?? (profile ? VP_FILL_ALPHA : DEFAULT_FILL_ALPHA),
     showBorder: drawing.showBorder ?? true,
     extend: drawing.extend ?? false,
+    extendLeft: drawing.extendLeft ?? false,
     stopColor: drawing.stopColor ?? STOP_COLOR,
     targetColor: drawing.targetColor ?? TARGET_COLOR,
     accountSize: drawing.accountSize ?? DEFAULT_ACCOUNT,

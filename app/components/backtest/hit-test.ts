@@ -158,7 +158,7 @@ function overBody(
     case "rectangle": {
       const [a, b] = screen;
       const corner = { x: style.extend ? size.width : Math.max(a.x, b.x), y: b.y };
-      const origin = { x: Math.min(a.x, b.x), y: a.y };
+      const origin = { x: style.extendLeft ? 0 : Math.min(a.x, b.x), y: a.y };
       if (nearRectEdge(point, origin, corner, SLOP)) return true;
       return !edgesOnly && insideRect(point, origin, corner);
     }

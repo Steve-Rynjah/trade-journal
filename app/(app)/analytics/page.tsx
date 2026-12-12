@@ -26,6 +26,7 @@ import {
   filterVersion,
   formatMoney,
   monthsCovered,
+  sessionScores,
   setupScores,
   splitResults,
   versionLabel,
@@ -138,6 +139,7 @@ export default function AnalyticsPage() {
   const runPnl = computePnl(runTrades, accountSize);
   const weekdays = tradingDaysByWeekday(scoped);
   const setups = setupScores(scoped);
+  const sessionOpens = sessionScores(scoped);
 
 
 
@@ -265,8 +267,13 @@ export default function AnalyticsPage() {
           </Card>
 
           <Card>
-            <CardHeader title="Setups" hint="Winning trades minus losing trades, London Open and NY Open" />
-            <SetupsChart rows={setups} />
+            <CardHeader title="Sessions" hint="Winning trades minus losing trades, London Open and New York Open" />
+            <SetupsChart rows={sessionOpens} empty="No London Open or New York Open trades this month" />
+          </Card>
+
+          <Card>
+            <CardHeader title="Setups" hint="Winning trades minus losing trades, by setup" />
+            <SetupsChart rows={setups} empty="No tagged setups this month" />
           </Card>
         </div>
 

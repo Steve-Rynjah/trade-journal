@@ -13,6 +13,7 @@ import {
   MAX_RATIO_LENGTH,
   MAX_SCREENSHOTS_PER_TRADE,
   RESULTS,
+  SESSIONS,
   SETUPS,
   isValidDate,
   isWeekday,
@@ -21,6 +22,7 @@ import {
   type Bias,
   type Direction,
   type Setup,
+  type TradeSession,
   type TradeResult,
 } from "@/lib/types";
 
@@ -37,6 +39,7 @@ type ParsedTrade = {
   ratio: string;
   result: TradeResult;
   setups: Setup[];
+  session: TradeSession | null;
   remarks: string | null;
   risk_percent: number | null;
   pnl: number | null;
@@ -58,6 +61,7 @@ function parseTrade(formData: FormData): {
   const ratio = String(formData.get("ratio") ?? "").trim();
   const remarks = String(formData.get("remarks") ?? "").trim();
   const setups = formData.getAll("setups").map(String);
+  const session = String(formData.get("session") ?? "").trim();
   // Both optional: blank on a row typed by hand, filled in by the trade panel.
   const riskText = String(formData.get("risk_percent") ?? "").trim();
   const pnlText = String(formData.get("pnl") ?? "").trim();
@@ -77,6 +81,9 @@ function parseTrade(formData: FormData): {
 
   if (setups.some((setup) => !SETUPS.includes(setup as Setup))) {
     fieldErrors.setups = "Pick setups from the list.";
+  }
+  if (session !== "" && !SESSIONS.includes(session as TradeSession)) {
+    fieldErrors.session = "Pick London Open or New York Open.";
   }
 
   if (!Number.isInteger(version) || version < FIRST_VERSION || version > MAX_SHEET_VERSIONS) {
@@ -126,6 +133,7 @@ function parseTrade(formData: FormData): {
       ratio,
       result: outcome as TradeResult,
       setups: sortSetups(setups),
+      session: session === "" ? null : (session as TradeSession),
       remarks: remarks === "" ? null : remarks,
       risk_percent: riskPercent,
       pnl: pnl === null ? null : Math.round(pnl * 100) / 100,
