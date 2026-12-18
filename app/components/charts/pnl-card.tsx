@@ -89,7 +89,7 @@ export function PnlCard({
 
       <p className="tnum mt-4 text-theme-xs text-gray-500 dark:text-gray-400">
         {trades === 0
-          ? "No trades in this month"
+          ? "No trades in this period"
           : `Across ${trades} ${trades === 1 ? "trade" : "trades"}`}
       </p>
 

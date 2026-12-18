@@ -4,8 +4,24 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { createTrade } from "@/app/actions";
 import { saveSessionProgress, type SetsResult } from "@/app/backtest-actions";
-import { formatAccountSize, versionLabel } from "@/lib/stats";
+import { EMPTY_FORM_STATE } from "@/lib/form-state";
+import { MONTHS, formatAccountSize, versionLabel } from "@/lib/stats";
+import { SESSIONS, SETUPS } from "@/lib/types";
+import {
+  canBreakEven,
+  displayIsoDate,
+  isPosition,
+  levelsOf,
+  newTicket,
+  ratioFor,
+  resultOf,
+  scanForExit,
+  stampMovedStop,
+  type Ticket,
+} from "@/lib/backtest/trade-ticket";
+import { TradePanel, formatPnl, ticketPnl, type PanelActions } from "./trade-panel";
 import {
   TIMEFRAMES,
   BASE_SECONDS,
@@ -179,12 +195,13 @@ export function Backtest({ session, sets: initialSets }: { session: BacktestSess
   const [stepSeconds, setStepSeconds] = useState(session.stepSeconds);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "error">("idle");
 
-  /** What every position box in this session is sized off. */
+  // ---- the trade panel ------------------------------------------------------
+  /** What every trade in this session risks a share of. */
   const account = session.balance > 0 ? session.balance : 5_000;
 
   /**
    * New positions are drawn on the session's account, so the box's own Amount
-   * labels show the session's money.
+   * labels and the trade panel agree on the money.
    */
   const toolPresets = useMemo(
     () => ({
@@ -195,13 +212,65 @@ export function Backtest({ session, sets: initialSets }: { session: BacktestSess
     [presets, account],
   );
 
-  /** Latest cursor, for the replay timer to read between renders. */
+  /** The right-hand trade panel, opened from the header or by placing a position. */
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [ticket, setTicket] = useState<Ticket | null>(null);
+  const [ticketBusy, setTicketBusy] = useState(false);
+  const [ticketNotice, setTicketNotice] = useState<string | null>(null);
+  const [ticketError, setTicketError] = useState<string | null>(null);
+  /**
+   * Positions that already existed, so only a box placed *now* starts a ticket —
+   * not every one loaded with the session, nor one brought back by undo.
+   */
+  const seenPositions = useRef<Set<string> | null>(null);
+  if (seenPositions.current === null) {
+    seenPositions.current = new Set(session.drawings.filter(isPosition).map((d) => d.id));
+  }
+  /** Latest ticket and cursor, for the replay timer and keys to read between renders. */
+  const ticketRef = useRef<Ticket | null>(null);
   const cursorRef = useRef<number | null>(null);
 
-  const settle = useCallback((next: number) => {
-    cursorRef.current = next;
-    setCursor(next);
-  }, []);
+  /**
+   * Move the replay to `next`, watching the live trade on the way.
+   *
+   * Every way the cursor moves — play, the arrow keys, the step buttons, skip
+   * to session — comes through here. A step can cross several one-minute bars,
+   * so the whole stretch since the last check is scanned, and on a hit the
+   * replay is put back on the bar that did it: the chart stops where the trade
+   * ended, not a step past it.
+   */
+  const settle = useCallback(
+    (next: number) => {
+      const open = ticketRef.current;
+      cursorRef.current = next;
+
+      if (base && open && open.stage === "open" && next > open.checkedTo) {
+        const { target, stop } = open.levels;
+        const hit = scanForExit(base, open.checkedTo, next, open.direction, target, stop);
+        const updated: Ticket = !hit
+          ? { ...open, checkedTo: next }
+          : hit.reason === "SL"
+            ? {
+                ...open,
+                checkedTo: hit.index,
+                stage: "closed",
+                exit: { price: hit.price, time: base[hit.index].time, reason: "SL" },
+              }
+            : { ...open, checkedTo: hit.index, stage: "tp-hit" };
+        ticketRef.current = updated;
+        setTicket(updated);
+
+        if (hit) {
+          cursorRef.current = hit.index;
+          setPlaying(false);
+          setCursor(hit.index);
+          return;
+        }
+      }
+      setCursor(next);
+    },
+    [base],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -393,6 +462,7 @@ export function Backtest({ session, sets: initialSets }: { session: BacktestSess
 
       if (event.code === "Space") {
         event.preventDefault();
+        if (ticketRef.current?.stage === "tp-hit") return;
         setPlaying((value) => !value);
       } else if (event.key === "ArrowRight") {
         event.preventDefault();
@@ -519,9 +589,225 @@ export function Backtest({ session, sets: initialSets }: { session: BacktestSess
   const selected = drawings.find((drawing) => drawing.id === selectedId) ?? null;
   const startIndex = base ? indexAtTime(base, session.startTime) : 0;
 
+  /**
+   * The ticket as it stands, with its levels read straight off the box.
+   *
+   * Derived rather than synced: dragging the stop on the chart *is* editing the
+   * stop, so there is no second copy to fall out of step. A planned ticket
+   * whose box has been deleted is simply gone; a live one keeps its last levels.
+   */
+  const ticketDrawing = ticket ? (drawings.find((d) => d.id === ticket.drawingId) ?? null) : null;
+  const liveTicket: Ticket | null = !ticket
+    ? null
+    : ticketDrawing && isPosition(ticketDrawing)
+      ? { ...ticket, levels: levelsOf(ticketDrawing) }
+      : ticket.stage === "plan"
+        ? null
+        : ticket;
+  const price = base && cursor !== null ? base[cursor].close : null;
+
+  /**
+   * Deleting a planned position's box closes the trade panel with it.
+   *
+   * However the box went — Delete, the toolbar, Clear All, an undo — the
+   * ticket it fed is gone, and leaving the panel open on an empty "place a
+   * position" prompt only made it something to close by hand. A trade already
+   * taken keeps its panel: it is still running and still needs closing.
+   */
+  //
+  // Settled during render rather than in an effect, React's pattern for state
+  // that follows other state: the very next render already has it closed.
+  if (ticket !== null && ticket.stage === "plan" && ticketDrawing === null) {
+    setTicket(null);
+    setPanelOpen(false);
+  }
+
+  /** Play is held while the "continue?" question is waiting for an answer. */
+  const holdPlay = liveTicket?.stage === "tp-hit";
   useEffect(() => {
+    ticketRef.current = liveTicket;
     cursorRef.current = cursor;
   });
+
+  /** Starts a ticket for a freshly placed box, or swaps a still-planned one over. */
+  const adopt = useCallback(
+    (drawing: Drawing) => {
+      setTicket((current) =>
+        current && current.stage !== "plan"
+          ? current
+          : { ...newTicket(drawing, drawing.riskPercent ?? 1), version: session.version },
+      );
+      setTicketNotice(null);
+      setTicketError(null);
+      // A box drawn before the session had an account (or on another one)
+      // would label different money from the panel; bring it onto this one.
+      if (drawing.accountSize !== account) {
+        setDrawings((current) =>
+          current.map((d) => (d.id === drawing.id ? { ...d, accountSize: account } : d)),
+        );
+      }
+    },
+    [account, setDrawings, session.version],
+  );
+
+  const onChartDrawings = useCallback(
+    (next: Drawing[], key?: string) => {
+      // Dragging the stop of a live trade is the same act as typing it.
+      const time = base && cursor !== null ? base[cursor].time : null;
+      setDrawings(
+        next.map((d) => {
+          if (!ticket || time === null || d.id !== ticket.drawingId) return d;
+          const before = drawings.find((p) => p.id === d.id);
+          return before && before !== d ? stampMovedStop(d, before, ticket, time) : d;
+        }),
+        key,
+      );
+      const seen = seenPositions.current!;
+      const fresh = next.find((d) => isPosition(d) && !seen.has(d.id));
+      for (const d of next) if (isPosition(d)) seen.add(d.id);
+      if (fresh) {
+        adopt(fresh);
+        setPanelOpen(true);
+      }
+    },
+    [setDrawings, adopt, base, cursor, drawings, ticket],
+  );
+
+  const onChartSelect = useCallback(
+    (id: string | null) => {
+      setSelectedId(id);
+      const picked = id ? drawings.find((d) => d.id === id) : null;
+      if (isPosition(picked) && ticket?.drawingId !== picked.id) adopt(picked);
+    },
+    [drawings, ticket, adopt],
+  );
+
+  const updateTicketDrawing = useCallback(
+    (change: (drawing: Drawing) => Drawing) => {
+      if (!ticket) return;
+      setDrawings((current) => current.map((d) => (d.id === ticket.drawingId ? change(d) : d)));
+    },
+    [ticket, setDrawings],
+  );
+
+  const setLevel: PanelActions["onLevel"] = (which, value) => {
+    const slot = which === "entry" ? 0 : which === "target" ? 1 : 2;
+    if (ticket && ticketDrawing) {
+      updateTicketDrawing((d) => {
+        const moved = {
+          ...d,
+          points: d.points.map((p, i) => (i === slot ? { ...p, price: value } : p)),
+        };
+        return base && cursor !== null ? stampMovedStop(moved, d, ticket, base[cursor].time) : moved;
+      });
+    } else {
+      setTicket((t) => (t ? { ...t, levels: { ...t.levels, [which]: value } } : t));
+    }
+  };
+
+  const panelActions: PanelActions = {
+    onPatch: (patch) => setTicket((t) => (t ? { ...t, ...patch } : t)),
+    onLevel: setLevel,
+    onBreakEven: () => {
+      if (!liveTicket?.fill || !canBreakEven(liveTicket, price)) return;
+      setLevel("stop", liveTicket.fill.entry);
+    },
+    onRisk: (riskPercent) => {
+      setTicket((t) => (t ? { ...t, riskPercent } : t));
+      // The box's own labels size off the same risk, so they keep agreeing.
+      updateTicketDrawing((d) => ({ ...d, riskPercent }));
+    },
+    onTake: () => {
+      if (!liveTicket || !base || cursor === null) return;
+      const { entry, stop } = liveTicket.levels;
+      if (Math.abs(entry - stop) < 1e-9) {
+        setTicketError("Move the stop off the entry first — there is no risk to size.");
+        return;
+      }
+      setTicketError(null);
+      const time = base[cursor].time;
+      setTicket({
+        ...liveTicket,
+        stage: "open",
+        fill: { entry, stop, time },
+        checkedTo: cursor,
+        tradeDate: displayIsoDate(time),
+      });
+    },
+    onClose: () => {
+      if (!liveTicket || !base || cursor === null) return;
+      setPlaying(false);
+      setTicket({
+        ...liveTicket,
+        stage: "closed",
+        exit: { price: base[cursor].close, time: base[cursor].time, reason: "MANUAL" },
+      });
+    },
+    onContinue: () => setTicket((t) => (t ? { ...t, stage: "open" } : t)),
+    onCloseAtTarget: () => {
+      if (!liveTicket || !base || cursor === null) return;
+      setTicket({
+        ...liveTicket,
+        stage: "closed",
+        exit: { price: liveTicket.levels.target, time: base[cursor].time, reason: "TP" },
+      });
+    },
+    onDiscard: () => {
+      setTicket(null);
+      setTicketError(null);
+    },
+    onSubmit: () => {
+      if (!liveTicket || liveTicket.stage !== "closed") return;
+      const { pnl, r } = ticketPnl(liveTicket, account, price ?? 0);
+      const money = Math.round(pnl * 100) / 100;
+      // The PnL is the result: positive wins, negative loses.
+      const result = resultOf(money);
+
+      const data = new FormData();
+      data.set("trade_date", liveTicket.tradeDate);
+      data.set("version", String(liveTicket.version));
+      data.set("bias", liveTicket.bias);
+      data.set("direction", liveTicket.direction);
+      data.set("ratio", ratioFor(liveTicket, r, result));
+      data.set("result", result);
+      data.set("remarks", liveTicket.remarks);
+      data.set("risk_percent", String(liveTicket.riskPercent));
+      data.set("pnl", String(money));
+      data.set("account_size", String(account));
+      // A ticket from before the lists changed may hold a stale value; only
+      // send what the server still accepts.
+      const tradeSession = SESSIONS.find((s) => s === liveTicket.session);
+      if (tradeSession) data.set("session", tradeSession);
+      const pickedSetup = SETUPS.find((s) => s === liveTicket.setup);
+      if (pickedSetup) data.append("setups", pickedSetup);
+      for (const file of liveTicket.screenshots) data.append("screenshot", file);
+
+      setTicketBusy(true);
+      setTicketError(null);
+      void createTrade(EMPTY_FORM_STATE, data).then((response) => {
+        setTicketBusy(false);
+        if (response.status === "success") {
+          const [year, month] = liveTicket.tradeDate.split("-").map(Number);
+          setTicket(null);
+          // The trade is filed — get the panel out of the chart's way. The
+          // notice below is still there if the panel is reopened.
+          setPanelOpen(false);
+          // Pull the fresh journal into the shared layout data now, so Home
+          // and Analytics already hold this trade when you switch to them.
+          router.refresh();
+          setTicketNotice(`Saved to Home — ${MONTHS[month - 1]} ${year} · v${liveTicket.version}.`);
+        } else {
+          const fields = Object.values(response.fieldErrors ?? {});
+          setTicketError(fields.length > 0 ? fields.join(" ") : response.message);
+        }
+      });
+    },
+  };
+
+  const headerPnl =
+    liveTicket && (liveTicket.stage === "open" || liveTicket.stage === "tp-hit") && price !== null
+      ? ticketPnl(liveTicket, account, price)
+      : null;
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-white dark:bg-gray-dark">
@@ -583,7 +869,12 @@ export function Backtest({ session, sets: initialSets }: { session: BacktestSess
               stepSeconds={stepSeconds}
               atStart={cursor <= startIndex}
               atEnd={cursor >= base.length - 1}
-              onPlay={() => setPlaying((value) => !value)}
+              onPlay={() => {
+                // Answer "continue?" first — playing on would run straight
+                // through a target the trade has already reached.
+                if (holdPlay) return;
+                setPlaying((value) => !value);
+              }}
               onStep={(direction) => {
                 setPlaying(false);
                 moveCursor(cursor + direction * stride);
@@ -606,6 +897,22 @@ export function Backtest({ session, sets: initialSets }: { session: BacktestSess
               onSettings={() => setSessionsOpen((open) => !open)}
             />
           </div>
+        ) : null}
+
+        {headerPnl ? (
+          <span
+            title="Unrealised PnL of the live trade"
+            className={`ml-3 rounded-lg px-2.5 py-1 text-theme-sm font-semibold tabular-nums ${
+              headerPnl.pnl > 0
+                ? "bg-success-50 text-success-700 dark:bg-success-500/15 dark:text-success-500"
+                : headerPnl.pnl < 0
+                  ? "bg-error-50 text-error-600 dark:bg-error-500/15 dark:text-error-400"
+                  : "bg-gray-100 text-gray-600 dark:bg-white/10 dark:text-gray-300"
+            }`}
+          >
+            {liveTicket?.direction} {formatPnl(headerPnl.pnl)} · {headerPnl.r >= 0 ? "+" : "−"}
+            {Math.abs(headerPnl.r).toFixed(2)}R
+          </span>
         ) : null}
 
         <div className="ml-auto flex items-center gap-2">
@@ -640,6 +947,25 @@ export function Backtest({ session, sets: initialSets }: { session: BacktestSess
             </svg>
           </button>
 
+          {/* Slides the trade panel in from the right. */}
+          <button
+            type="button"
+            title={panelOpen ? "Hide the trade panel" : "Show the trade panel"}
+            aria-label="Trade panel"
+            aria-expanded={panelOpen}
+            onClick={() => setPanelOpen((open) => !open)}
+            className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+              panelOpen
+                ? "bg-brand-50 text-brand-600 dark:bg-brand-500/15 dark:text-brand-400"
+                : "text-gray-500 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-white/10 dark:hover:text-white"
+            }`}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+              <path d="M14.5 4.5v15" />
+              <path d={panelOpen ? "M8 10l2 2-2 2" : "M10 10l-2 2 2 2"} />
+            </svg>
+          </button>
         </div>
       </header>
 
@@ -686,9 +1012,9 @@ export function Backtest({ session, sets: initialSets }: { session: BacktestSess
               onToolUsed={() => setActiveTool(null)}
               cursorKind={cursorKind}
               drawings={drawings}
-              onDrawingsChange={setDrawings}
+              onDrawingsChange={onChartDrawings}
               selectedId={selectedId}
-              onSelect={setSelectedId}
+              onSelect={onChartSelect}
               presets={toolPresets}
               theme={theme}
               sessions={sessionSettings}
@@ -798,6 +1124,17 @@ export function Backtest({ session, sets: initialSets }: { session: BacktestSess
 
         </div>
 
+        {panelOpen ? (
+          <TradePanel
+            ticket={liveTicket}
+            account={account}
+            price={price}
+            submitting={ticketBusy}
+            notice={ticketNotice}
+            error={ticketError}
+            actions={panelActions}
+          />
+        ) : null}
       </div>
     </div>
   );

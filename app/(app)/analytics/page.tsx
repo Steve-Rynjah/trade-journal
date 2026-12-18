@@ -4,15 +4,20 @@ import { useMemo, useState } from "react";
 
 import type { BacktestSession } from "@/lib/backtest/sessions";
 
+import {
+  DayPerformanceCard,
+  TradeDistributionCard,
+  WinLossCard,
+} from "@/app/components/charts/distribution-cards";
 import { LongShortCard } from "@/app/components/charts/long-short-card";
 import { PerformanceCard } from "@/app/components/charts/performance-card";
 import { PnlCard } from "@/app/components/charts/pnl-card";
 import { SetupsChart } from "@/app/components/charts/setups-chart";
-import { TradingDaysChart } from "@/app/components/charts/trading-days-chart";
+import { SheetFiguresCards } from "@/app/components/charts/sheet-figures";
 import { TradeCalendar } from "@/app/components/charts/trade-calendar";
 import { WinLoseDonut } from "@/app/components/charts/win-lose-donut";
 import { CALENDAR_ICON, SHEET_ICON } from "@/app/components/period-filter";
-import { SelectMenu } from "@/app/components/select-menu";
+import { CheckboxMenu, SelectMenu } from "@/app/components/select-menu";
 import { useSessions, useTrades } from "@/app/components/shell/app-data";
 import { Card, CardHeader } from "@/app/components/ui";
 import {
@@ -20,17 +25,19 @@ import {
   MONTHS,
   accountOf,
   availableVersions,
+  breakdown,
   latestSheet,
   computePnl,
-  filterSheet,
   filterVersion,
   formatMoney,
+  monthOf,
   monthsCovered,
-  sessionScores,
   setupScores,
+  sheetFigures,
   splitResults,
   versionLabel,
-  tradingDaysByWeekday,
+  weekdayBreakdown,
+  yearOf,
 } from "@/lib/stats";
 
 /** `5000` → `5k`, the way an account size is usually written. */
@@ -58,6 +65,16 @@ function sessionMonths(session: BacktestSession): string[] {
 
 const DASH = "–";
 
+const periodKey = (year: number, month: number) => `${year}-${String(month).padStart(2, "0")}`;
+
+/** `February`, `Feb, Mar, Apr`, then `4 months` once names would not fit. */
+function monthsText(months: number[]): string {
+  if (months.length === 0) return DASH;
+  if (months.length === 1) return MONTHS[months[0] - 1];
+  if (months.length <= 3) return months.map((month) => MONTHS[month - 1].slice(0, 3)).join(", ");
+  return `${months.length} months`;
+}
+
 export default function AnalyticsPage() {
   const trades = useTrades();
 
@@ -73,7 +90,8 @@ export default function AnalyticsPage() {
   // just submitted from the chart is what you land on.
   const [opening] = useState(() => latestSheet(trades));
   const [version, setVersion] = useState<number | null>(opening?.version ?? null);
-  const [month, setMonth] = useState<number | null>(opening?.month ?? null);
+  /** Calendar order, any number of them; every figure below reads them together. */
+  const [months, setMonths] = useState<number[]>(opening ? [opening.month] : []);
   const [year, setYear] = useState<number | null>(opening?.year ?? null);
 
   const versionSessions = useMemo(
@@ -104,13 +122,13 @@ export default function AnalyticsPage() {
     ),
   ].sort((a, b) => a - b);
 
-  const picked = version !== null && month !== null && year !== null;
+  const picked = version !== null && months.length > 0 && year !== null;
 
-  // One sheet, not one month: two runs of August are two different answers to
-  // "how did August go", and averaging them together would answer neither.
+  // One version, however many months: two runs of August are two different
+  // answers to "how did August go", so those are never averaged together.
   const scoped = useMemo(
-    () => (picked ? filterSheet(trades, month, year, version) : []),
-    [picked, trades, month, year, version],
+    () => runTrades.filter((trade) => yearOf(trade) === year && months.includes(monthOf(trade))),
+    [runTrades, months, year],
   );
 
   // Not a choice: the account the version's backtest sessions were created
@@ -125,9 +143,9 @@ export default function AnalyticsPage() {
       ? accountOf(scoped, runTrades)
       : sessionAccount;
 
-  const periodLabel = picked ? `${MONTHS[month - 1]} ${year} · ${versionLabel(version)}` : "the sheet";
+  const periodLabel = picked ? `${monthsText(months)} ${year} · ${versionLabel(version)}` : "the sheet";
 
-  // Everything below the top-left card answers for this one sheet.
+  // Everything below the top-left card answers for the months ticked.
   const sheetSplit = splitResults(scoped);
   // Each trade counts the money it recorded — no risk to choose here.
   const pnl = computePnl(scoped, accountSize);
@@ -137,11 +155,9 @@ export default function AnalyticsPage() {
   // are the same attempt at different months, so they are judged together.
   const runSplit = splitResults(runTrades);
   const runPnl = computePnl(runTrades, accountSize);
-  const weekdays = tradingDaysByWeekday(scoped);
+  const total = breakdown(scoped, accountSize);
+  const weekdays = weekdayBreakdown(scoped, accountSize);
   const setups = setupScores(scoped);
-  const sessionOpens = sessionScores(scoped);
-
-
 
   return (
     <div className="mx-auto flex w-full max-w-[100rem] flex-col">
@@ -159,18 +175,29 @@ export default function AnalyticsPage() {
               setVersion(next);
               // A month the new version never covered would leave an empty
               // sheet that looks like a bad run rather than no run at all.
-              setMonth(null);
+              setMonths([]);
               setYear(null);
             }}
             icon={SHEET_ICON}
             widthClass="w-40"
           />
-          <SelectMenu
-            label="Month"
-            value={month}
-            placeholder={DASH}
+          <CheckboxMenu
+            label="Months"
+            text={monthsText(months)}
+            values={months}
+            allLabel="All months"
             options={monthChoices.map((value) => ({ value, label: MONTHS[value - 1] }))}
-            onChange={setMonth}
+            onChange={(next) => {
+              // A month alone says nothing without a year, so ticking one first
+              // takes the latest year it was traded in.
+              const inYear = year ?? Math.max(
+                ...periods
+                  .filter((key) => next.includes(Number(key.slice(5, 7))))
+                  .map((key) => Number(key.slice(0, 4))),
+              );
+              if (next.length > 0) setYear(inYear);
+              setMonths(next.filter((month) => periods.includes(periodKey(inYear, month))));
+            }}
             icon={CALENDAR_ICON}
             widthClass="w-48"
           />
@@ -181,9 +208,7 @@ export default function AnalyticsPage() {
             options={yearChoices.map((value) => ({ value, label: String(value) }))}
             onChange={(next) => {
               setYear(next);
-              if (month !== null && !periods.includes(`${next}-${String(month).padStart(2, "0")}`)) {
-                setMonth(null);
-              }
+              setMonths(months.filter((month) => next !== null && periods.includes(periodKey(next, month))));
             }}
             widthClass="w-40"
           />
@@ -209,7 +234,7 @@ export default function AnalyticsPage() {
               {scoped.length === 1 ? "trade" : "trades"} on {periodLabel}
             </>
           ) : (
-            "Pick a version, month and year"
+            "Pick a version and one or more months"
           )}
         </p>
       </div>
@@ -229,7 +254,16 @@ export default function AnalyticsPage() {
         <PnlCard pnl={pnl} trades={scoped.length} known={accountKnown} />
       </div>
 
-      {/* Row 2 — the split drawn, then the two directions against each other. */}
+      {/* Row 2 — the figures behind that, then who wins, when, and for how much. */}
+      <SheetFiguresCards figures={sheetFigures(scoped, accountSize)} />
+
+      <div className="mt-5 grid gap-5 lg:grid-cols-2 xl:grid-cols-3">
+        <WinLossCard total={total} />
+        <TradeDistributionCard rows={weekdays} />
+        <DayPerformanceCard rows={weekdays} net={total.net} />
+      </div>
+
+      {/* Row 3 — the split drawn, then the two directions against each other. */}
       <div className="mt-5 grid gap-5 xl:grid-cols-2">
         <Card>
           <CardHeader
@@ -253,27 +287,14 @@ export default function AnalyticsPage() {
         />
       </div>
 
-      {/* Row 3 — which days pay and which setups get taken, beside where they
+      {/* Row 4 — which setups get taken, beside where they
           fall in the month. `items-start` so the left column stacks at its own
           height rather than stretching to the calendar's. */}
       <div className="mt-5 grid items-start gap-5 xl:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
         <div className="flex flex-col gap-5">
           <Card>
-            <CardHeader
-              title="Trading days"
-              hint="Winning days minus losing days, by weekday"
-            />
-            <TradingDaysChart rows={weekdays} />
-          </Card>
-
-          <Card>
-            <CardHeader title="Sessions" hint="Winning trades minus losing trades, London Open and New York Open" />
-            <SetupsChart rows={sessionOpens} empty="No London Open or New York Open trades this month" />
-          </Card>
-
-          <Card>
             <CardHeader title="Setups" hint="Winning trades minus losing trades, by setup" />
-            <SetupsChart rows={setups} empty="No tagged setups this month" />
+            <SetupsChart rows={setups} empty="No tagged setups in this period" />
           </Card>
         </div>
 
@@ -283,10 +304,27 @@ export default function AnalyticsPage() {
             hint="Green closed the day up, red closed it down"
           />
           {picked ? (
-            <TradeCalendar trades={scoped} month={month} year={year} />
+            <div className={months.length > 1 ? "grid gap-x-2 gap-y-4 lg:grid-cols-2" : ""}>
+              {months.map((month) => (
+                <section key={month}>
+                  {months.length > 1 ? (
+                    <h3 className="px-5 pb-3 text-theme-sm font-semibold text-gray-800 dark:text-white/90">
+                      {MONTHS[month - 1]} {year}
+                    </h3>
+                  ) : null}
+                  {/* Only its own trades: a neighbour's would otherwise show
+                      on the days each grid borrows from the next month. */}
+                  <TradeCalendar
+                    trades={scoped.filter((trade) => monthOf(trade) === month)}
+                    month={month}
+                    year={year}
+                  />
+                </section>
+              ))}
+            </div>
           ) : (
             <p className="px-5 pb-6 text-theme-sm text-gray-500 dark:text-gray-400">
-              Pick a version, month and year to see the month.
+              Pick a version and one or more months to see them here.
             </p>
           )}
         </Card>

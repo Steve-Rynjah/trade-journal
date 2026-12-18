@@ -397,7 +397,11 @@ export class DrawingLayer implements ISeriesPrimitive<Time> {
       // A level counts as touched on the wick, not the close: that is the
       // moment the order would have filled.
       const hitTarget = long ? candle.high >= target.price : candle.low <= target.price;
-      const hitStop = long ? candle.low <= stop.price : candle.high >= stop.price;
+      // A stop moved mid-trade only exists from the bar after the move; the
+      // trade was demonstrably still open on every bar before it.
+      const stopLive = drawing.stopMovedAt === undefined || candle.time > drawing.stopMovedAt;
+      const hitStop =
+        stopLive && (long ? candle.low <= stop.price : candle.high >= stop.price);
 
       if (hitTarget || hitStop) {
         // Both inside one candle is ambiguous from daily bars alone; the stop
@@ -1197,10 +1201,17 @@ class DrawingRenderer implements IPrimitivePaneRenderer {
       value >= 1000 ? Math.round(value).toLocaleString() : value.toFixed(0);
 
     const targetText = `Target: ${stats.targetOffset.toFixed(5)} (${stats.targetPercent.toFixed(3)}%) ${stats.targetPips.toFixed(1)}, Amount: ${money(stats.targetAmount)}`;
-    const stopText = `Stop: ${stats.stopOffset.toFixed(5)} (${stats.stopPercent.toFixed(3)}%) ${stats.stopPips.toFixed(1)}, Amount: ${money(stats.stopAmount)}`;
+    // At break even the stop is the entry line, where the summary already sits,
+    // so its label steps clear of it on the side away from the target.
+    const atBreakEven = drawing.initialStop !== undefined && stats.stopOffset < 1e-9;
+    const stopText = atBreakEven ? "Stop: Break even" : `Stop: ${stats.stopOffset.toFixed(5)} (${stats.stopPercent.toFixed(3)}%) ${stats.stopPips.toFixed(1)}, Amount: ${money(stats.stopAmount)}`;
 
     const targetY = target.y < entry.y ? targetBox.top - 14 : targetBox.top + targetBox.height + 14;
-    const stopY = stop.y > entry.y ? stopBox.top + stopBox.height + 14 : stopBox.top - 14;
+    const stopY = atBreakEven
+      ? entry.y + (target.y < entry.y ? 32 : -32)
+      : stop.y > entry.y
+        ? stopBox.top + stopBox.height + 14
+        : stopBox.top - 14;
 
     pill(ctx, targetText, left, targetY, style.targetColor, "#ffffff");
     pill(ctx, stopText, left, stopY, style.stopColor, "#ffffff");

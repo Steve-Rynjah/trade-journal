@@ -67,7 +67,13 @@ export function hitTest(
     const handles = handlePoints(drawing, screen, layer);
     for (let h = 0; h < handles.length; h++) {
       if (Math.hypot(point.x - handles[h].x, point.y - handles[h].y) <= HANDLE_SLOP) {
-        return { drawing, anchor: h };
+        // A stop moved to break even sits exactly under the entry's handle. The
+        // entry is already filled, so it is the stop that can still be moved.
+        const stacked =
+          h === 0 &&
+          drawing.initialStop !== undefined &&
+          drawing.points[2].price === drawing.points[0].price;
+        return { drawing, anchor: stacked ? 2 : h };
       }
     }
 

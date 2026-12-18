@@ -1,11 +1,9 @@
 import {
-  SESSIONS,
   SETUPS,
   WEEKDAYS,
   dayNameOf,
   type Direction,
   type Trade,
-  type Weekday,
 } from "./types";
 
 export type ResultSplit = {
@@ -335,6 +333,26 @@ export type Pnl = {
   riskPercent: number;
 };
 
+type Priced = Pick<Trade, "result" | "ratio"> & Partial<Pick<Trade, "pnl" | "riskPercent">>;
+
+/**
+ * What one trade made or lost.
+ *
+ * A trade that recorded its money counts exactly that. Only an old row without
+ * one is estimated, at the risk it was taken at if it has one.
+ */
+export function tradePnl(
+  trade: Priced,
+  accountSize: number,
+  riskPercent: number = DEFAULT_RISK_PERCENT,
+): number {
+  if (trade.pnl !== undefined && trade.pnl !== null) return trade.pnl;
+  const risk = accountSize * ((trade.riskPercent || riskPercent) / 100);
+  if (trade.result === "WIN") return risk * rewardLegOf(trade.ratio);
+  if (trade.result === "LOSE") return -risk;
+  return 0;
+}
+
 /**
  * What the sheet would have returned at a fixed risk per trade.
  *
@@ -346,23 +364,16 @@ export type Pnl = {
  * even moves nothing.
  */
 export function computePnl(
-  trades: (Pick<Trade, "result" | "ratio"> & Partial<Pick<Trade, "pnl" | "riskPercent">>)[],
+  trades: Priced[],
   accountSize: number,
   riskPercent: number = DEFAULT_RISK_PERCENT,
 ): Pnl {
   const riskPerTrade = accountSize * (riskPercent / 100);
 
-  const net = trades.reduce((total, trade) => {
-    // A trade that recorded its money counts exactly that. Only an old row
-    // without one is estimated, at the risk it was taken at if it has one.
-    if (trade.pnl !== undefined && trade.pnl !== null) return total + trade.pnl;
-    const risk = trade.riskPercent ? accountSize * (trade.riskPercent / 100) : riskPerTrade;
-    if (trade.result === "WIN") {
-      return total + risk * rewardLegOf(trade.ratio);
-    }
-    if (trade.result === "LOSE") return total - risk;
-    return total;
-  }, 0);
+  const net = trades.reduce(
+    (total, trade) => total + tradePnl(trade, accountSize, riskPercent),
+    0,
+  );
 
   return {
     startingBalance: accountSize,
@@ -476,6 +487,13 @@ export function formatSignedMoney(amount: number): string {
   return `${sign}${formatMoney(Math.abs(rounded))}`;
 }
 
+/** `+$93.27` / `−$93.27` — to the cent, for figures about single trades. */
+export function formatSignedCents(amount: number): string {
+  if (Math.abs(amount) < 0.005) return "$0.00";
+  const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+  return `${amount > 0 ? "+" : "−"}${money.format(Math.abs(amount))}`;
+}
+
 /* ---------------------------------------------------------------------------
    Days
    --------------------------------------------------------------------------- */
@@ -494,47 +512,104 @@ export function verdictOf(trades: Trade[]): DayVerdict {
   return "even";
 }
 
-export type WeekdayDays = {
-  day: Weekday;
-  /** `Mon` — the row label. */
-  short: string;
-  winning: number;
-  losing: number;
-  traded: number;
-  /** Winning days minus losing days: the weekday's standing, at a glance. */
+/** Trades and money together, for any slice of a sheet. */
+export type Breakdown = ResultSplit & {
+  /** Sum of the winning trades. Zero or more. */
+  grossProfit: number;
+  /** Sum of the losing trades, as a negative. Zero or less. */
+  grossLoss: number;
   net: number;
 };
 
-/** Winning and losing days per weekday, Monday first. */
-export function tradingDaysByWeekday(trades: Trade[]): WeekdayDays[] {
-  const byDate = new Map<string, Trade[]>();
+export function breakdown(trades: Trade[], accountSize: number): Breakdown {
+  let grossProfit = 0;
+  let grossLoss = 0;
   for (const trade of trades) {
-    const existing = byDate.get(trade.tradeDate);
-    if (existing) existing.push(trade);
-    else byDate.set(trade.tradeDate, [trade]);
+    const pnl = tradePnl(trade, accountSize);
+    if (pnl > 0) grossProfit += pnl;
+    else grossLoss += pnl;
+  }
+  return { ...splitResults(trades), grossProfit, grossLoss, net: grossProfit + grossLoss };
+}
+
+export type LabelledBreakdown = Breakdown & { label: string };
+
+/** Each weekday's trades and money, Monday first. Forex has no weekend rows. */
+export function weekdayBreakdown(trades: Trade[], accountSize: number): LabelledBreakdown[] {
+  return WEEKDAYS.map((day) => ({
+    label: day.slice(0, 3),
+    ...breakdown(trades.filter((trade) => dayNameOf(trade.tradeDate) === day), accountSize),
+  }));
+}
+
+export type DayTotal = { date: string; net: number };
+
+export type SheetFigures = {
+  avgWin: number | null;
+  avgLoss: number | null;
+  largestWin: number | null;
+  largestLoss: number | null;
+  /** Gross profit over gross loss. Null without a loss to divide by. */
+  profitFactor: number | null;
+  tradingDays: number;
+  profitDays: number;
+  lossDays: number;
+  /** Longest runs, in trade order. A break even neither extends nor ends one. */
+  winStreak: number;
+  lossStreak: number;
+  /** Null unless some day actually closed up (or down). */
+  bestDay: DayTotal | null;
+  worstDay: DayTotal | null;
+};
+
+export function sheetFigures(trades: Trade[], accountSize: number): SheetFigures {
+  const ordered = [...trades].sort(
+    (a, b) => a.tradeDate.localeCompare(b.tradeDate) || a.createdAt.localeCompare(b.createdAt),
+  );
+
+  const wins: number[] = [];
+  const losses: number[] = [];
+  const byDay = new Map<string, number>();
+  let winRun = 0;
+  let lossRun = 0;
+  let winStreak = 0;
+  let lossStreak = 0;
+
+  for (const trade of ordered) {
+    const pnl = tradePnl(trade, accountSize);
+    byDay.set(trade.tradeDate, (byDay.get(trade.tradeDate) ?? 0) + pnl);
+    if (pnl > 0) {
+      wins.push(pnl);
+      winRun += 1;
+      lossRun = 0;
+    } else if (pnl < 0) {
+      losses.push(pnl);
+      lossRun += 1;
+      winRun = 0;
+    }
+    winStreak = Math.max(winStreak, winRun);
+    lossStreak = Math.max(lossStreak, lossRun);
   }
 
-  const tally = new Map<string, { winning: number; losing: number; traded: number }>();
-  for (const day of WEEKDAYS) tally.set(day, { winning: 0, losing: 0, traded: 0 });
+  const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
+  const days = [...byDay].map(([date, net]) => ({ date, net })).sort((a, b) => b.net - a.net);
+  const best = days[0];
+  const worst = days[days.length - 1];
 
-  for (const [date, dayTrades] of byDate) {
-    const bucket = tally.get(dayNameOf(date));
-    if (!bucket) continue; // Weekend rows cannot exist, but never assume it.
-    bucket.traded += 1;
-    const verdict = verdictOf(dayTrades);
-    if (verdict === "winning") bucket.winning += 1;
-    else if (verdict === "losing") bucket.losing += 1;
-  }
-
-  return WEEKDAYS.map((day) => {
-    const counts = tally.get(day)!;
-    return {
-      day,
-      short: day.slice(0, 3),
-      ...counts,
-      net: counts.winning - counts.losing,
-    };
-  });
+  return {
+    avgWin: wins.length === 0 ? null : sum(wins) / wins.length,
+    avgLoss: losses.length === 0 ? null : sum(losses) / losses.length,
+    largestWin: wins.length === 0 ? null : Math.max(...wins),
+    largestLoss: losses.length === 0 ? null : Math.min(...losses),
+    profitFactor: losses.length === 0 ? null : sum(wins) / -sum(losses),
+    tradingDays: days.length,
+    profitDays: days.filter((day) => day.net > 0).length,
+    lossDays: days.filter((day) => day.net < 0).length,
+    winStreak,
+    lossStreak,
+    bestDay: best && best.net > 0 ? best : null,
+    worstDay: worst && worst.net < 0 ? worst : null,
+  };
 }
 
 /* ---------------------------------------------------------------------------
@@ -542,7 +617,7 @@ export function tradingDaysByWeekday(trades: Trade[]): WeekdayDays[] {
    --------------------------------------------------------------------------- */
 
 export type SetupScore = {
-  /** The setup or session the row scores. */
+  /** The setup the row scores. */
   setup: string;
   wins: number;
   losses: number;
@@ -561,11 +636,6 @@ function score(label: string, tagged: Trade[]): SetupScore {
 /** Win-minus-loss standing of each setup, in list order. */
 export function setupScores(trades: Trade[]): SetupScore[] {
   return SETUPS.map((setup) => score(setup, trades.filter((trade) => trade.setups.includes(setup))));
-}
-
-/** Win-minus-loss standing of each session open, in list order. */
-export function sessionScores(trades: Trade[]): SetupScore[] {
-  return SESSIONS.map((session) => score(session, trades.filter((trade) => trade.session === session)));
 }
 
 /** `+4.0%` / `−4.0%`, matching the money formatter's true minus sign. */

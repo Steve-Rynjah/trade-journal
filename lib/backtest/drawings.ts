@@ -68,6 +68,14 @@ export type Drawing = {
   accountSize?: number;
   riskPercent?: number;
   /**
+   * Set once the stop of a *taken* trade is moved (to break even, or trailed):
+   * the stop the trade was sized off, and the bar the move was made on. Size
+   * comes from the first; candles up to the second were traded under the old
+   * stop, so the new one is never tested against them.
+   */
+  initialStop?: number;
+  stopMovedAt?: number;
+  /**
    * The words themselves: a label's whole content, or the note a trend line
    * carries in a gap at its midpoint. Newlines are kept and drawn as lines.
    */
@@ -423,9 +431,12 @@ export function positionStats(drawing: Drawing): PositionStats | null {
   const stopOffset = Math.abs(entry.price - stop.price);
 
   const riskAmount = (style.accountSize * style.riskPercent) / 100;
+  // A moved stop changes where the trade ends, not how big it is: the size and
+  // the ratio stay measured against the stop it was taken with.
+  const riskOffset = Math.abs(entry.price - (drawing.initialStop ?? stop.price));
   // A stop on the entry has no distance to divide by; the position is not yet
   // a position, so the money columns stay at zero instead of becoming Infinity.
-  const quantity = stopOffset < 1e-9 ? 0 : riskAmount / stopOffset;
+  const quantity = riskOffset < 1e-9 ? 0 : riskAmount / riskOffset;
 
   return {
     targetOffset,
@@ -437,7 +448,7 @@ export function positionStats(drawing: Drawing): PositionStats | null {
     targetAmount: quantity * targetOffset,
     stopAmount: quantity * stopOffset,
     quantity,
-    ratio: stopOffset < 1e-9 ? null : targetOffset / stopOffset,
+    ratio: riskOffset < 1e-9 ? null : targetOffset / riskOffset,
   };
 }
 
